@@ -18,10 +18,11 @@ def test_navigation_and_every_model_choice_run_without_streamlit_exceptions():
     model_selector = app.selectbox[0]
     displayed_names = [
         "K-Means (phân cụm)", "Hồi quy logistic (Logistic Regression)", "Cây quyết định (Decision Tree)",
-        "Rừng ngẫu nhiên (Random Forest)", "Tăng cường gradient (Gradient Boosting)",
+        "Rừng ngẫu nhiên (Random Forest)",
         "Láng giềng gần nhất (KNN)", "Máy véc-tơ hỗ trợ (SVC)",
         "Hồi quy tuyến tính (Linear Regression)", "Hồi quy Ridge (Ridge Regression)",
         "Rừng ngẫu nhiên hồi quy (Random Forest Regressor)",
+        "Phân cụm phân cấp (Agglomerative Clustering)",
     ]
     assert model_selector.options == displayed_names
 

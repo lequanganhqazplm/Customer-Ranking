@@ -17,8 +17,11 @@ from src.dashboard_helpers import (
     RANK_ORDER,
     available_model_results,
     comparable_model_results,
+    load_agglomerative_run,
     load_dt_run,
+    load_knn_run,
     load_rf_run,
+    load_svc_run,
     read_csv_report,
     validate_feature_report,
     validate_model_results,
@@ -45,12 +48,12 @@ MODEL_DISPLAY_NAMES = {
     "Logistic Regression": "Hồi quy logistic (Logistic Regression)",
     "Decision Tree": "Cây quyết định (Decision Tree)",
     "Random Forest": "Rừng ngẫu nhiên (Random Forest)",
-    "Gradient Boosting": "Tăng cường gradient (Gradient Boosting)",
     "KNN": "Láng giềng gần nhất (KNN)",
     "SVC": "Máy véc-tơ hỗ trợ (SVC)",
     "Linear Regression": "Hồi quy tuyến tính (Linear Regression)",
     "Ridge Regression": "Hồi quy Ridge (Ridge Regression)",
     "Random Forest Regressor": "Rừng ngẫu nhiên hồi quy (Random Forest Regressor)",
+    "Agglomerative Clustering": "Phân cụm phân cấp (Agglomerative Clustering)",
 }
 MODEL_TYPE_NAMES = {
     "Clustering": "Phân cụm",
@@ -169,6 +172,9 @@ rank_results, rank_result_warnings = load_ranking_results()
 rank_metadata, rank_predictions, rank_run_path, rank_run_error = load_latest_rank_run()
 dt_metadata, dt_predictions, dt_run_path, dt_run_error = load_dt_run(RUNS_DIR)
 rf_metadata, rf_predictions, rf_run_path, rf_run_error = load_rf_run(RUNS_DIR)
+knn_metadata, knn_predictions, knn_run_path, knn_run_error = load_knn_run(RUNS_DIR)
+svc_metadata, svc_predictions, svc_run_path, svc_run_error = load_svc_run(RUNS_DIR)
+agg_metadata, agg_predictions, agg_run_path, agg_run_error = load_agglomerative_run(RUNS_DIR)
 if rank_results is not None and not rank_results.empty and (
     rank_metadata is None or rank_predictions is None or rank_run_error
 ):
@@ -190,6 +196,27 @@ if rank_results is not None and not rank_results.empty and (
     if stale_rf.any():
         rank_results = rank_results.loc[~stale_rf].reset_index(drop=True)
         rank_result_warnings.append("Random Forest chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
+if rank_results is not None and not rank_results.empty and (
+    knn_metadata is None or knn_predictions is None or knn_run_error
+):
+    stale_knn = rank_results["Model"].astype(str).eq("KNN")
+    if stale_knn.any():
+        rank_results = rank_results.loc[~stale_knn].reset_index(drop=True)
+        rank_result_warnings.append("KNN chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
+if rank_results is not None and not rank_results.empty and (
+    svc_metadata is None or svc_predictions is None or svc_run_error
+):
+    stale_svc = rank_results["Model"].astype(str).eq("SVC")
+    if stale_svc.any():
+        rank_results = rank_results.loc[~stale_svc].reset_index(drop=True)
+        rank_result_warnings.append("SVC chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
+if rank_results is not None and not rank_results.empty and (
+    agg_metadata is None or agg_predictions is None or agg_run_error
+):
+    stale_agg = rank_results["Model"].astype(str).eq("Agglomerative Clustering")
+    if stale_agg.any():
+        rank_results = rank_results.loc[~stale_agg].reset_index(drop=True)
+        rank_result_warnings.append("Agglomerative Clustering chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
 completed_results = available_model_results(rank_results)
 comparison_results, excluded_models, comparison_warning = comparable_model_results(rank_results)
 
@@ -486,6 +513,53 @@ def render_random_forest_model():
     )
 
 
+def render_knn_model():
+    render_tree_classification_model(
+        model_title="Láng giềng gần nhất (KNN)",
+        model_description=(
+            "KNN phân hạng khách hàng dựa trên nhãn phổ biến của K khách hàng có đặc trưng mua hàng gần nhất "
+            "sau khi chuẩn hóa đặc trưng. Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
+        ),
+        model_name="KNN",
+        metadata=knn_metadata,
+        predictions=knn_predictions,
+        run_error=knn_run_error,
+    )
+
+
+def render_svc_model():
+    render_tree_classification_model(
+        model_title="Máy véc-tơ hỗ trợ (SVC)",
+        model_description=(
+            "SVC tìm siêu phẳng phân tách tối ưu giữa các hạng khách hàng trong không gian đặc trưng đã chuẩn hóa. "
+            "Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
+        ),
+        model_name="SVC",
+        metadata=svc_metadata,
+        predictions=svc_predictions,
+        run_error=svc_run_error,
+    )
+
+
+def render_agglomerative_model():
+    render_tree_classification_model(
+        model_title="Phân cụm phân cấp (Agglomerative Clustering)",
+        model_description=(
+            "Agglomerative Clustering gom cụm khách hàng theo cấu trúc phân cấp trên đặc trưng đã chuẩn hóa "
+            "và ánh xạ các cụm sang 4 hạng theo thứ tự RFM trên tập huấn luyện."
+        ),
+        model_name="Agglomerative Clustering",
+        metadata=agg_metadata,
+        predictions=agg_predictions,
+        run_error=agg_run_error,
+    )
+    if agg_metadata is not None:
+        diagnostics = agg_metadata.get("train_only_clustering_diagnostics", {})
+        silhouette = diagnostics.get("Silhouette_Score")
+        if isinstance(silhouette, (int, float)):
+            st.metric("Điểm Silhouette (tập huấn luyện)", f"{silhouette:.4f}")
+
+
 def load_latest_linear_regression_run():
     """Load latest Linear Regression run metadata and test predictions."""
     if not RUNS_DIR.is_dir():
@@ -633,13 +707,29 @@ with st.sidebar:
             "K-Means (phân cụm)",
             "Cây quyết định (Decision Tree)",
             "Rừng ngẫu nhiên (Random Forest)",
+            "Láng giềng gần nhất (KNN)",
+            "Máy véc-tơ hỗ trợ (SVC)",
+            "Phân cụm phân cấp (Agglomerative Clustering)",
         ]
         selected_train_model = st.selectbox("Chọn mô hình huấn luyện", trainable_models, key="ui_train_model")
 
         train_test_size = st.slider("Tỷ lệ tập kiểm tra (Test size)", 0.1, 0.4, 0.2, step=0.05, key="ui_train_test_size")
         train_clusters = 4
+        train_knn_neighbors = 5
+        train_svc_c = 1.0
+        train_svc_kernel = "rbf"
+        train_agg_clusters = 4
+        train_agg_linkage = "ward"
         if "K-Means" in selected_train_model:
             train_clusters = st.number_input("Số cụm K-Means", min_value=4, max_value=10, value=4, step=1, key="ui_train_clusters")
+        elif "KNN" in selected_train_model:
+            train_knn_neighbors = st.number_input("Số láng giềng gần nhất (K)", min_value=1, max_value=50, value=5, step=1, key="ui_train_knn_neighbors")
+        elif "SVC" in selected_train_model:
+            train_svc_c = st.number_input("Tham số điều chuẩn (C)", min_value=0.01, max_value=100.0, value=1.0, step=0.5, key="ui_train_svc_c")
+            train_svc_kernel = st.selectbox("Hàm nhân (Kernel)", ["rbf", "linear", "poly", "sigmoid"], index=0, key="ui_train_svc_kernel")
+        elif "Agglomerative" in selected_train_model:
+            train_agg_clusters = st.number_input("Số cụm Agglomerative", min_value=4, max_value=10, value=4, step=1, key="ui_train_agg_clusters")
+            train_agg_linkage = st.selectbox("Phương pháp liên kết (Linkage)", ["ward", "complete", "average", "single"], index=0, key="ui_train_agg_linkage")
 
         if st.button("Bắt đầu huấn luyện", key="ui_train_button"):
             from src.data_loader import load_data
@@ -659,6 +749,12 @@ with st.sidebar:
                             model_key = "decision_tree"
                         elif "Random Forest" in selected_train_model:
                             model_key = "random_forest"
+                        elif "KNN" in selected_train_model:
+                            model_key = "knn"
+                        elif "SVC" in selected_train_model:
+                            model_key = "svc"
+                        elif "Agglomerative" in selected_train_model:
+                            model_key = "agglomerative"
                         else:
                             model_key = "kmeans"
                         timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -688,6 +784,51 @@ with st.sidebar:
                                 random_state=42,
                             )
                             save_random_forest_experiment(train_result, out_dir)
+                        elif model_key == "knn":
+                            from src.models.train_knn import (
+                                run_training as run_knn_training,
+                                save_experiment as save_knn_experiment,
+                            )
+
+                            train_result = run_knn_training(
+                                transactions,
+                                test_size=float(train_test_size),
+                                random_state=42,
+                                n_neighbors=int(train_knn_neighbors),
+                            )
+                            save_knn_experiment(train_result, out_dir)
+                        elif model_key == "svc":
+                            from src.models.train_svc import (
+                                run_training as run_svc_training,
+                                save_experiment as save_svc_experiment,
+                            )
+
+                            train_result = run_svc_training(
+                                transactions,
+                                test_size=float(train_test_size),
+                                random_state=42,
+                                C=float(train_svc_c),
+                                kernel=str(train_svc_kernel),
+                            )
+                            save_svc_experiment(train_result, out_dir)
+                        elif model_key == "agglomerative":
+                            import importlib.util
+                            import sys
+
+                            agg_path = PROJECT_ROOT / "src" / "models" / "train_Agglomerative _Clustering.py"
+                            spec = importlib.util.spec_from_file_location("train_agglomerative_clustering", agg_path)
+                            agg_module = importlib.util.module_from_spec(spec)
+                            sys.modules[spec.name] = agg_module
+                            spec.loader.exec_module(agg_module)
+
+                            train_result = agg_module.run_training(
+                                transactions,
+                                test_size=float(train_test_size),
+                                random_state=42,
+                                n_clusters=int(train_agg_clusters),
+                                linkage=str(train_agg_linkage),
+                            )
+                            agg_module.save_experiment(train_result, out_dir)
                         else:
                             train_result = run_training(
                                 transactions,
@@ -768,6 +909,12 @@ elif page == "Mô hình":
         render_decision_tree_model()
     elif selected == "Random Forest":
         render_random_forest_model()
+    elif selected == "KNN":
+        render_knn_model()
+    elif selected == "SVC":
+        render_svc_model()
+    elif selected == "Agglomerative Clustering":
+        render_agglomerative_model()
     elif selected == "Linear Regression":
         render_linear_regression_model()
     elif not model_info["implemented"]:
