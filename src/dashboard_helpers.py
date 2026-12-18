@@ -66,12 +66,12 @@ MODEL_CATALOG = (
     {"name": "Logistic Regression", "type": "Classification", "implemented": False},
     {"name": "Decision Tree", "type": "Classification", "implemented": True},
     {"name": "Random Forest", "type": "Classification", "implemented": True},
-    {"name": "Gradient Boosting", "type": "Classification", "implemented": False},
-    {"name": "KNN", "type": "Classification", "implemented": False},
-    {"name": "SVC", "type": "Classification", "implemented": False},
+    {"name": "KNN", "type": "Classification", "implemented": True},
+    {"name": "SVC", "type": "Classification", "implemented": True},
     {"name": "Linear Regression", "type": "Regression", "implemented": True},
     {"name": "Ridge Regression", "type": "Regression", "implemented": False},
     {"name": "Random Forest Regressor", "type": "Regression", "implemented": False},
+    {"name": "Agglomerative Clustering", "type": "Clustering", "implemented": True},
 )
 
 
@@ -362,93 +362,91 @@ def comparable_model_results(data):
     return same_set, list(dict.fromkeys(excluded)), warning
 
 
-def validate_dt_predictions(data):
-    """Validate Decision Tree holdout predictions."""
+def validate_classification_predictions(data, model_name="Decision Tree"):
+    """Validate holdout predictions for classification rank models."""
     required = {"CustomerID", "CustomerRank_true", "CustomerRank_predicted"}
     if data is None:
-        return None, "Run Decision Tree chưa lưu dự đoán test."
+        return None, f"Run {model_name} chưa lưu dự đoán test."
     if data.empty:
-        return None, "Tệp dự đoán Decision Tree không có dòng dữ liệu."
+        return None, f"Tệp dự đoán {model_name} không có dòng dữ liệu."
     missing = sorted(required - set(data.columns))
     if missing:
-        return None, f"Tệp dự đoán Decision Tree thiếu cột: {', '.join(missing)}."
+        return None, f"Tệp dự đoán {model_name} thiếu cột: {', '.join(missing)}."
     result = data.copy()
     if result["CustomerID"].isna().any():
-        return None, "Tệp dự đoán Decision Tree có CustomerID bị thiếu."
+        return None, f"Tệp dự đoán {model_name} có CustomerID bị thiếu."
     result["CustomerID"] = result["CustomerID"].map(_normalize_customer_id)
     if result["CustomerID"].duplicated().any():
-        return None, "Tệp dự đoán Decision Tree có CustomerID trùng lặp."
+        return None, f"Tệp dự đoán {model_name} có CustomerID trùng lặp."
     for column in ("CustomerRank_true", "CustomerRank_predicted"):
         result[column] = result[column].astype("string").str.strip()
         invalid = result[column].isna() | ~result[column].isin(RANK_ORDER)
         if invalid.any():
-            return None, f"Tệp dự đoán Decision Tree có nhãn không hợp lệ trong {column}."
+            return None, f"Tệp dự đoán {model_name} có nhãn không hợp lệ trong {column}."
     return result, None
+
+
+def validate_dt_predictions(data):
+    """Validate Decision Tree holdout predictions."""
+    return validate_classification_predictions(data, model_name="Decision Tree")
+
+
+def _load_classification_run(runs_dir, model_name):
+    """Load and validate the latest run artifacts for a classification model."""
+    runs_dir = Path(runs_dir)
+    if not runs_dir.is_dir():
+        return None, None, None, None
+    candidates = sorted(
+        runs_dir.glob("*/ranking_metrics.csv"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for metrics_path in candidates:
+        metadata_path = metrics_path.parent / "run_metadata.json"
+        if not metadata_path.is_file():
+            continue
+        try:
+            with metadata_path.open("r", encoding="utf-8") as stream:
+                metadata = json.load(stream)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None, None, None, f"Không đọc được thông tin kết quả {model_name}."
+        if not isinstance(metadata, dict) or metadata.get("model") != model_name:
+            continue
+        predictions_path = metrics_path.parent / "test_predictions.csv"
+        if not predictions_path.is_file():
+            return metadata, None, metrics_path.parent, f"Chưa có bảng dự đoán {model_name} để hiển thị."
+        try:
+            raw = pd.read_csv(predictions_path)
+        except (OSError, UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
+            return metadata, None, metrics_path.parent, f"Không đọc được bảng dự đoán {model_name}."
+        predictions, error = validate_classification_predictions(raw, model_name=model_name)
+        return metadata, predictions, metrics_path.parent, error
+    return None, None, None, None
 
 
 def load_dt_run(runs_dir):
     """Load and validate the latest Decision Tree run artifacts."""
-    runs_dir = Path(runs_dir)
-    if not runs_dir.is_dir():
-        return None, None, None, None
-    candidates = sorted(
-        runs_dir.glob("*/ranking_metrics.csv"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    for metrics_path in candidates:
-        metadata_path = metrics_path.parent / "run_metadata.json"
-        if not metadata_path.is_file():
-            continue
-        try:
-            with metadata_path.open("r", encoding="utf-8") as stream:
-                metadata = json.load(stream)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None, None, None, "Không đọc được thông tin kết quả Decision Tree."
-        if not isinstance(metadata, dict) or metadata.get("model") != "Decision Tree":
-            continue
-        predictions_path = metrics_path.parent / "test_predictions.csv"
-        if not predictions_path.is_file():
-            return metadata, None, metrics_path.parent, "Chưa có bảng dự đoán Decision Tree để hiển thị."
-        try:
-            raw = pd.read_csv(predictions_path)
-        except (OSError, UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
-            return metadata, None, metrics_path.parent, "Không đọc được bảng dự đoán Decision Tree."
-        predictions, error = validate_dt_predictions(raw)
-        return metadata, predictions, metrics_path.parent, error
-    return None, None, None, None
+    return _load_classification_run(runs_dir, "Decision Tree")
+
 
 def load_rf_run(runs_dir):
     """Load and validate the latest Random Forest run artifacts."""
-    runs_dir = Path(runs_dir)
-    if not runs_dir.is_dir():
-        return None, None, None, None
-    candidates = sorted(
-        runs_dir.glob("*/ranking_metrics.csv"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    for metrics_path in candidates:
-        metadata_path = metrics_path.parent / "run_metadata.json"
-        if not metadata_path.is_file():
-            continue
-        try:
-            with metadata_path.open("r", encoding="utf-8") as stream:
-                metadata = json.load(stream)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None, None, None, "Không đọc được thông tin kết quả Random Forest."
-        if not isinstance(metadata, dict) or metadata.get("model") != "Random Forest":
-            continue
-        predictions_path = metrics_path.parent / "test_predictions.csv"
-        if not predictions_path.is_file():
-            return metadata, None, metrics_path.parent, "Chưa có bảng dự đoán Random Forest để hiển thị."
-        try:
-            raw = pd.read_csv(predictions_path)
-        except (OSError, UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError):
-            return metadata, None, metrics_path.parent, "Không đọc được bảng dự đoán Random Forest."
-        predictions, error = validate_dt_predictions(raw)
-        return metadata, predictions, metrics_path.parent, error
-    return None, None, None, None
+    return _load_classification_run(runs_dir, "Random Forest")
+
+
+def load_knn_run(runs_dir):
+    """Load and validate the latest KNN run artifacts."""
+    return _load_classification_run(runs_dir, "KNN")
+
+
+def load_svc_run(runs_dir):
+    """Load and validate the latest SVC run artifacts."""
+    return _load_classification_run(runs_dir, "SVC")
+
+
+def load_agglomerative_run(runs_dir):
+    """Load and validate the latest Agglomerative Clustering run artifacts."""
+    return _load_classification_run(runs_dir, "Agglomerative Clustering")
 
 
 def _normalize_customer_id(value):
