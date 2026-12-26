@@ -6,6 +6,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.evaluate import evaluate_classification, evaluate_spend_regression
+from src.feature_engineering import FEATURE_COLUMNS, assign_customer_rank
+
 
 CUSTOMER_COLUMNS = (
     "CustomerID",
@@ -63,15 +66,15 @@ MODEL_RESULT_COLUMNS = (
 )
 MODEL_CATALOG = (
     {"name": "K-Means", "type": "Clustering", "implemented": True},
-    {"name": "Logistic Regression", "type": "Classification", "implemented": False},
+    {"name": "Logistic Regression", "type": "Classification", "implemented": True},
     {"name": "Decision Tree", "type": "Classification", "implemented": True},
     {"name": "Random Forest", "type": "Classification", "implemented": True},
+    {"name": "Gradient Boosting", "type": "Classification", "implemented": True},
     {"name": "KNN", "type": "Classification", "implemented": True},
     {"name": "SVC", "type": "Classification", "implemented": True},
     {"name": "Linear Regression", "type": "Regression", "implemented": True},
-    {"name": "Ridge Regression", "type": "Regression", "implemented": False},
-    {"name": "Random Forest Regressor", "type": "Regression", "implemented": False},
-    {"name": "Agglomerative Clustering", "type": "Clustering", "implemented": True},
+    {"name": "Ridge Regression", "type": "Regression", "implemented": True},
+    {"name": "Random Forest Regressor", "type": "Regression", "implemented": True},
 )
 
 
@@ -391,6 +394,260 @@ def validate_dt_predictions(data):
     return validate_classification_predictions(data, model_name="Decision Tree")
 
 
+def validate_rf_predictions(data):
+    """Use the destination branch's common prediction contract."""
+    return validate_classification_predictions(data, model_name="Random Forest")
+
+
+def validate_gb_predictions(data):
+    """Gradient Boosting predicts ranks directly, without synthetic cluster IDs."""
+    return validate_classification_predictions(data, model_name="Gradient Boosting")
+
+
+def load_gb_run(runs_dir):
+    """Read one coherent Gradient Boosting run; never combine files across runs.
+
+    Check saved metrics against the actual holdout predictions. The model file
+    is not unpickled by the dashboard; only the trusted training/prediction
+    workflow needs to deserialize estimators.
+    """
+    from src.train import _evaluation_set_id
+
+    candidates = sorted(
+        Path(runs_dir).glob("*/ranking_metrics.csv"),
+        key=lambda path: path.stat().st_mtime, reverse=True,
+    )
+    for path in candidates:
+        raw_metrics, _ = read_csv_report(path)
+        identifies_gb = (
+            raw_metrics is not None and "Model" in raw_metrics
+            and raw_metrics["Model"].eq("Gradient Boosting").any()
+        )
+        try:
+            metadata = json.loads((path.parent / "run_metadata.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            if identifies_gb:
+                return None, None, path.parent, "Không đọc được thông tin kết quả Gradient Boosting."
+            continue
+        if not isinstance(metadata, dict) or metadata.get("model") != "Gradient Boosting":
+            if identifies_gb:
+                return None, None, path.parent, "Tên mô hình trong kết quả Gradient Boosting không khớp."
+            continue
+
+        def invalid(message):
+            return metadata, None, path.parent, message
+
+        raw_predictions, _ = read_csv_report(path.parent / "test_predictions.csv")
+        predictions, error = validate_gb_predictions(raw_predictions)
+        if error:
+            return invalid(error)
+        if metadata.get("model_type") != "Classification":
+            return invalid("Loại mô hình Gradient Boosting phải là phân loại.")
+        train_count = metadata.get("n_train_customers")
+        if type(train_count) is not int or train_count < 1:
+            return invalid("Số khách hàng huấn luyện Gradient Boosting không hợp lệ.")
+        if metadata.get("n_test_customers") != len(predictions):
+            return invalid("Số lượng dự đoán không khớp thông tin Gradient Boosting.")
+        if metadata.get("feature_columns") != list(FEATURE_COLUMNS):
+            return invalid("Danh sách đặc trưng Gradient Boosting không hợp lệ.")
+        if metadata.get("evaluation_set_id") != _evaluation_set_id(raw_predictions["CustomerID"]):
+            return invalid("Danh sách khách hàng kiểm tra Gradient Boosting không khớp.")
+        thresholds = metadata.get("rank_thresholds")
+        if not isinstance(thresholds, dict):
+            return invalid("Thiếu ngưỡng phân hạng Gradient Boosting.")
+        try:
+            q50, q85 = float(thresholds["q50"]), float(thresholds["q85"])
+            valid_thresholds = np.isfinite([q50, q85]).all() and 0 <= q50 <= q85
+        except (KeyError, TypeError, ValueError):
+            valid_thresholds = False
+        if not valid_thresholds:
+            return invalid("Ngưỡng phân hạng Gradient Boosting không hợp lệ.")
+        metrics, _ = validate_model_results(raw_metrics)
+        if metrics is None or len(metrics) != 1:
+            return invalid("Chỉ số Gradient Boosting thiếu hoặc không hợp lệ.")
+        row = metrics.iloc[0]
+        if (
+            row["Model"] != "Gradient Boosting" or row["ModelType"] != "Classification"
+            or row["Status"].lower() != "completed"
+            or row["Evaluation_Set_ID"] != metadata["evaluation_set_id"]
+        ):
+            return invalid("Chỉ số và thông tin lần chạy Gradient Boosting không khớp.")
+        actual = evaluate_classification(predictions["CustomerRank_true"], predictions["CustomerRank_predicted"])
+        if any(not np.isclose(row[key], actual[key], rtol=1e-9, atol=1e-12) for key in COMMON_METRIC_COLUMNS):
+            return invalid("Chỉ số Gradient Boosting không khớp bảng dự đoán đã lưu.")
+        try:
+            distribution = metadata["test_rank_distribution"]
+            if any(distribution[rank]["count"] != actual["true_class_counts"][rank] for rank in RANK_ORDER):
+                return invalid("Phân bố hạng kiểm tra Gradient Boosting không khớp bảng dự đoán.")
+        except (KeyError, TypeError):
+            return invalid("Thiếu phân bố hạng kiểm tra Gradient Boosting.")
+        if not (path.parent / "model.joblib").is_file():
+            return invalid("Thiếu tệp mô hình Gradient Boosting đã huấn luyện.")
+        return metadata, predictions, path.parent, None
+    return None, None, None, None
+
+
+def validated_feature_importances(metadata, model_name):
+    """Only known tree estimators supply nonnegative, finite importances."""
+    if model_name not in {"Decision Tree", "Random Forest", "Gradient Boosting", "Random Forest Regressor"}:
+        return None
+    if not isinstance(metadata, dict) or metadata.get("model") != model_name:
+        return None
+    records = metadata.get("feature_importances")
+    if not isinstance(records, list):
+        return None
+    try:
+        frame = pd.DataFrame(records)
+        if not {"Feature", "Importance"}.issubset(frame.columns):
+            return None
+        if frame["Feature"].duplicated().any() or set(frame["Feature"]) != set(FEATURE_COLUMNS):
+            return None
+        frame["Importance"] = pd.to_numeric(frame["Importance"], errors="coerce")
+        values = frame["Importance"].to_numpy(dtype=float)
+        if not np.isfinite(values).all() or (values < 0).any() or (values > 1).any():
+            return None
+    except (TypeError, ValueError):
+        return None
+    return frame[["Feature", "Importance"]]
+
+
+def load_spend_regression_run(runs_dir, model_name):
+    """Load the new regressors without confusing a forest regressor with a classifier.
+
+    Validate labels against saved spend and train thresholds, and recompute
+    both metric families. Never load pickles or fit anything in the dashboard.
+    """
+    from src.train import _evaluation_set_id
+
+    if model_name not in {"Ridge Regression", "Random Forest Regressor"}:
+        raise ValueError(f"Unsupported spend regression run: {model_name}")
+    folders = {path.parent for pattern in ("*/run_metadata.json", "*/ranking_metrics.csv")
+               for path in Path(runs_dir).glob(pattern)}
+    folders = sorted(folders, key=lambda path: max(
+        file.stat().st_mtime for file in path.iterdir() if file.name in {"run_metadata.json", "ranking_metrics.csv"}
+    ), reverse=True)
+    for folder in folders:
+        raw_metrics, _ = read_csv_report(folder / "ranking_metrics.csv")
+        identifies_model = raw_metrics is not None and "Model" in raw_metrics and raw_metrics["Model"].eq(model_name).any()
+        try:
+            metadata = json.loads((folder / "run_metadata.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            if identifies_model:
+                return None, None, folder, f"Không đọc được thông tin kết quả {model_name}."
+            continue
+        if not isinstance(metadata, dict) or metadata.get("model") != model_name:
+            if identifies_model:
+                return None, None, folder, f"Tên mô hình trong kết quả {model_name} không khớp."
+            continue
+
+        def invalid(message):
+            return metadata, None, folder, message
+
+        if metadata.get("model_type") != "Regression" or metadata.get("target") != "FutureSpend":
+            return invalid(f"Loại mô hình hoặc mục tiêu của {model_name} không hợp lệ.")
+        if metadata.get("feature_columns") != list(FEATURE_COLUMNS):
+            return invalid(f"Đặc trưng của {model_name} không hợp lệ.")
+        raw, _ = read_csv_report(folder / "test_predictions.csv")
+        predictions, error = validate_classification_predictions(raw, model_name)
+        if error:
+            return invalid(error)
+        if not {"Spend_true", "Spend_predicted"}.issubset(predictions.columns):
+            return invalid(f"Thiếu chi tiêu thực tế hoặc dự đoán của {model_name}.")
+        for column in ("Spend_true", "Spend_predicted"):
+            predictions[column] = pd.to_numeric(predictions[column], errors="coerce")
+            values = predictions[column].to_numpy(dtype=float)
+            if not np.isfinite(values).all() or (values < 0).any():
+                return invalid(f"Chi tiêu thực tế hoặc dự đoán của {model_name} không hợp lệ.")
+        if (
+            type(metadata.get("n_train_customers")) is not int or metadata["n_train_customers"] < 1
+            or type(metadata.get("n_test_customers")) is not int or metadata["n_test_customers"] != len(predictions)
+            or metadata.get("evaluation_set_id") != _evaluation_set_id(raw["CustomerID"])
+        ):
+            return invalid(f"Khách hàng kiểm tra của {model_name} không khớp thông tin lần chạy.")
+        if _run_comparison_signature(metadata, predictions) is None:
+            return invalid(f"Thiếu ngưỡng phân hạng hoặc kỳ quan sát hợp lệ của {model_name}.")
+        thresholds = metadata["rank_thresholds"]
+        for spend_column, rank_column in (("Spend_true", "CustomerRank_true"), ("Spend_predicted", "CustomerRank_predicted")):
+            ranks = assign_customer_rank(predictions[spend_column], thresholds["q50"], thresholds["q85"])
+            if not np.array_equal(ranks.to_numpy(), predictions[rank_column].to_numpy()):
+                return invalid(f"Hạng của {model_name} không khớp chi tiêu và ngưỡng huấn luyện.")
+        metrics, _ = validate_model_results(raw_metrics)
+        if metrics is None or len(metrics) != 1 or str(metrics.iloc[0]["Status"]).lower() != "completed":
+            return invalid(f"Thiếu chỉ số phân hạng hợp lệ của {model_name}.")
+        compared, _ = comparable_run_results(metrics, {model_name: (metadata, predictions)})
+        if compared.empty:
+            return invalid(f"Chỉ số phân hạng của {model_name} không khớp bảng dự đoán.")
+        actual = evaluate_spend_regression(predictions["Spend_true"], predictions["Spend_predicted"], thresholds)
+        saved = metadata.get("regression_metrics")
+        if not isinstance(saved, dict):
+            return invalid(f"Thiếu chỉ số hồi quy của {model_name}.")
+        try:
+            for key in ("MAE", "RMSE", "Median_AE", "R2", "Rank_Accuracy"):
+                if actual[key] is None:
+                    valid = key in saved and saved[key] is None
+                else:
+                    valid = np.isclose(float(saved[key]), actual[key], rtol=1e-9, atol=1e-9)
+                if not valid:
+                    return invalid(f"Chỉ số hồi quy của {model_name} không khớp bảng dự đoán.")
+        except (KeyError, TypeError, ValueError):
+            return invalid(f"Chỉ số hồi quy của {model_name} không hợp lệ.")
+        if not (folder / "model.joblib").is_file():
+            return invalid(f"Thiếu tệp mô hình {model_name} đã huấn luyện.")
+        return metadata, predictions, folder, None
+    return None, None, None, None
+
+
+def comparable_run_results(results, runs):
+    """Verify actual holdout labels and label/window rules, beyond the ID hash.
+
+    ``runs`` maps each model to its metadata and saved predictions. Input
+    results have already been filtered by ``comparable_model_results``.
+    No thresholds are fitted and no model is changed here.
+    """
+    if results is None or results.empty:
+        return results, []
+    kept, excluded, reference = [], [], None
+    for index, row in results.iterrows():
+        metadata, predictions = runs.get(row["Model"], (None, None))
+        signature = _run_comparison_signature(metadata, predictions)
+        if signature is None or (reference is not None and signature != reference):
+            excluded.append(row["Model"])
+            continue
+        if (
+            metadata.get("model") != row["Model"]
+            or metadata.get("model_type") != row["ModelType"]
+            or metadata.get("evaluation_set_id") != row["Evaluation_Set_ID"]
+            or metadata.get("n_test_customers") != len(predictions)
+        ):
+            excluded.append(row["Model"])
+            continue
+        actual = evaluate_classification(predictions["CustomerRank_true"], predictions["CustomerRank_predicted"])
+        if any(not np.isclose(row[key], actual[key], rtol=1e-9, atol=1e-12) for key in COMMON_METRIC_COLUMNS):
+            excluded.append(row["Model"])
+            continue
+        reference = signature
+        kept.append(index)
+    return results.loc[kept].copy(), excluded
+
+
+def _run_comparison_signature(metadata, predictions):
+    if not isinstance(metadata, dict):
+        return None
+    predictions, error = validate_classification_predictions(predictions)
+    if error:
+        return None
+    try:
+        thresholds = metadata["rank_thresholds"]
+        q50, q85 = float(thresholds["q50"]), float(thresholds["q85"])
+        start, end = pd.Timestamp(metadata["prediction_window_start"]), pd.Timestamp(metadata["observation_end"])
+        if not np.isfinite([q50, q85]).all() or not 0 <= q50 <= q85 or pd.isna(start) or pd.isna(end) or end <= start:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    labels = tuple(sorted(zip(predictions["CustomerID"], predictions["CustomerRank_true"])))
+    return start, end, q50, q85, labels
+
+
 def _load_classification_run(runs_dir, model_name):
     """Load and validate the latest run artifacts for a classification model."""
     runs_dir = Path(runs_dir)
@@ -424,6 +681,11 @@ def _load_classification_run(runs_dir, model_name):
     return None, None, None, None
 
 
+def load_logistic_regression_run(runs_dir):
+    """Load and validate the latest Logistic Regression run artifacts."""
+    return _load_classification_run(runs_dir, "Logistic Regression")
+
+
 def load_dt_run(runs_dir):
     """Load and validate the latest Decision Tree run artifacts."""
     return _load_classification_run(runs_dir, "Decision Tree")
@@ -442,11 +704,6 @@ def load_knn_run(runs_dir):
 def load_svc_run(runs_dir):
     """Load and validate the latest SVC run artifacts."""
     return _load_classification_run(runs_dir, "SVC")
-
-
-def load_agglomerative_run(runs_dir):
-    """Load and validate the latest Agglomerative Clustering run artifacts."""
-    return _load_classification_run(runs_dir, "Agglomerative Clustering")
 
 
 def _normalize_customer_id(value):

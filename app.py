@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sklearn.metrics import r2_score
+from sklearn.metrics import confusion_matrix
 
 from src.dashboard_helpers import (
     FEATURE_REPORT_COLUMNS,
@@ -17,16 +17,36 @@ from src.dashboard_helpers import (
     RANK_ORDER,
     available_model_results,
     comparable_model_results,
-    load_agglomerative_run,
+    comparable_run_results,
     load_dt_run,
+    load_gb_run,
     load_knn_run,
+    load_logistic_regression_run,
     load_rf_run,
     load_svc_run,
+    load_spend_regression_run,
     read_csv_report,
     validate_feature_report,
     validate_model_results,
     validate_test_predictions,
+    validated_feature_importances,
 )
+from src.dashboard_ui import (
+    MODEL_LESSONS,
+    RANKING_SOURCES,
+    apply_dashboard_theme,
+    render_bar_chart,
+    render_method_note,
+    render_scatter_chart,
+    style_data_table,
+    render_model_learning_panel,
+    render_page_header,
+    render_top_navigation,
+    preserve_workspace_state,
+)
+from src.model_selector import render_model_selector
+from src.evaluate import evaluate_classification, evaluate_spend_regression
+from src.feature_engineering import FEATURE_COLUMNS
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -38,9 +58,9 @@ RUNS_DIR = OUTPUTS_ROOT / "runs"
 
 METRICS = (
     ("Accuracy", "Độ chính xác (Accuracy)"),
-    ("Precision_Macro", "Độ chính xác trung bình các hạng (Precision Macro)"),
-    ("Recall_Macro", "Khả năng nhận diện trung bình các hạng (Recall Macro)"),
-    ("F1_Macro", "Điểm F1 trung bình các hạng (F1-score Macro)"),
+    ("Precision_Macro", "Độ chính xác TB các hạng (Macro Precision)"),
+    ("Recall_Macro", "Nhận diện TB các hạng (Macro Recall)"),
+    ("F1_Macro", "Điểm F1 TB các hạng (Macro F1)"),
     ("Balanced_Accuracy", "Độ chính xác cân bằng (Balanced Accuracy)"),
 )
 MODEL_DISPLAY_NAMES = {
@@ -48,12 +68,41 @@ MODEL_DISPLAY_NAMES = {
     "Logistic Regression": "Hồi quy logistic (Logistic Regression)",
     "Decision Tree": "Cây quyết định (Decision Tree)",
     "Random Forest": "Rừng ngẫu nhiên (Random Forest)",
+    "Gradient Boosting": "Tăng cường gradient (Gradient Boosting)",
     "KNN": "Láng giềng gần nhất (KNN)",
     "SVC": "Máy véc-tơ hỗ trợ (SVC)",
     "Linear Regression": "Hồi quy tuyến tính (Linear Regression)",
     "Ridge Regression": "Hồi quy Ridge (Ridge Regression)",
     "Random Forest Regressor": "Rừng ngẫu nhiên hồi quy (Random Forest Regressor)",
-    "Agglomerative Clustering": "Phân cụm phân cấp (Agglomerative Clustering)",
+}
+MODEL_NAMES = [item["name"] for item in MODEL_CATALOG]
+MODEL_TYPE_LABELS = {
+    "K-Means": "Phân cụm không giám sát",
+    "Logistic Regression": "Phân loại có giám sát",
+    "Decision Tree": "Phân loại có giám sát",
+    "Random Forest": "Phân loại có giám sát",
+    "Gradient Boosting": "Phân loại có giám sát",
+    "KNN": "Phân loại có giám sát",
+    "SVC": "Phân loại có giám sát",
+    "Linear Regression": "Hồi quy",
+    "Ridge Regression": "Hồi quy",
+    "Random Forest Regressor": "Hồi quy",
+}
+MODEL_SELECTOR_DISPLAY_NAMES = {
+    **MODEL_DISPLAY_NAMES,
+    "K-Means": "K-Means",
+}
+MODEL_KEY_BY_NAME = {
+    "K-Means": "kmeans",
+    "Logistic Regression": "logistic_regression",
+    "Decision Tree": "decision_tree",
+    "Random Forest": "random_forest",
+    "Gradient Boosting": "gradient_boosting",
+    "KNN": "knn",
+    "SVC": "svc",
+    "Linear Regression": "linear_regression",
+    "Ridge Regression": "ridge_regression",
+    "Random Forest Regressor": "random_forest_regressor",
 }
 MODEL_TYPE_NAMES = {
     "Clustering": "Phân cụm",
@@ -72,18 +121,9 @@ FEATURE_NAMES = {
     "AvgOrderValue": "Giá trị trung bình mỗi hóa đơn (£)",
 }
 
-st.set_page_config(page_title="Phân hạng khách hàng", layout="wide", initial_sidebar_state="expanded")
-st.markdown(
-    """
-    <style>
-      .block-container {max-width: 1200px; padding-top: 1.8rem; padding-bottom: 2.5rem;}
-      h1, h2, h3 {color: #17324d;}
-      [data-testid="stMetric"] {background: #f5f8fa; border: 1px solid #e1e8ee;
-        padding: 10px 14px; border-radius: 8px;}
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.set_page_config(page_title="Phân hạng khách hàng", layout="wide", initial_sidebar_state="collapsed")
+apply_dashboard_theme()
+preserve_workspace_state()
 
 
 @st.cache_data(show_spinner=False)
@@ -170,11 +210,14 @@ if customers is not None:
 
 rank_results, rank_result_warnings = load_ranking_results()
 rank_metadata, rank_predictions, rank_run_path, rank_run_error = load_latest_rank_run()
+logreg_metadata, logreg_predictions, logreg_run_path, logreg_run_error = load_logistic_regression_run(RUNS_DIR)
 dt_metadata, dt_predictions, dt_run_path, dt_run_error = load_dt_run(RUNS_DIR)
 rf_metadata, rf_predictions, rf_run_path, rf_run_error = load_rf_run(RUNS_DIR)
+gb_metadata, gb_predictions, gb_run_path, gb_run_error = load_gb_run(RUNS_DIR)
 knn_metadata, knn_predictions, knn_run_path, knn_run_error = load_knn_run(RUNS_DIR)
 svc_metadata, svc_predictions, svc_run_path, svc_run_error = load_svc_run(RUNS_DIR)
-agg_metadata, agg_predictions, agg_run_path, agg_run_error = load_agglomerative_run(RUNS_DIR)
+spend_runs = {name: load_spend_regression_run(RUNS_DIR, name)
+              for name in ("Ridge Regression", "Random Forest Regressor")}
 if rank_results is not None and not rank_results.empty and (
     rank_metadata is None or rank_predictions is None or rank_run_error
 ):
@@ -182,6 +225,13 @@ if rank_results is not None and not rank_results.empty and (
     if stale_rank.any():
         rank_results = rank_results.loc[~stale_rank].reset_index(drop=True)
         rank_result_warnings.append("K-Means chưa có kết quả ánh xạ và dự đoán hợp lệ nên đã được loại khỏi so sánh.")
+if rank_results is not None and not rank_results.empty and (
+    logreg_metadata is None or logreg_predictions is None or logreg_run_error
+):
+    stale_logreg = rank_results["Model"].astype(str).eq("Logistic Regression")
+    if stale_logreg.any():
+        rank_results = rank_results.loc[~stale_logreg].reset_index(drop=True)
+        rank_result_warnings.append("Logistic Regression chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
 if rank_results is not None and not rank_results.empty and (
     dt_metadata is None or dt_predictions is None or dt_run_error
 ):
@@ -210,13 +260,28 @@ if rank_results is not None and not rank_results.empty and (
     if stale_svc.any():
         rank_results = rank_results.loc[~stale_svc].reset_index(drop=True)
         rank_result_warnings.append("SVC chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
-if rank_results is not None and not rank_results.empty and (
-    agg_metadata is None or agg_predictions is None or agg_run_error
-):
-    stale_agg = rank_results["Model"].astype(str).eq("Agglomerative Clustering")
-    if stale_agg.any():
-        rank_results = rank_results.loc[~stale_agg].reset_index(drop=True)
-        rank_result_warnings.append("Agglomerative Clustering chưa có dự đoán hợp lệ nên đã được loại khỏi so sánh.")
+# Bind Gradient Boosting metrics to the exact run validated with its predictions,
+# even if a standalone metrics CSV or an older cached row has the same model name.
+if rank_results is not None and not rank_results.empty:
+    gb_rows = rank_results["Model"].eq("Gradient Boosting")
+    if gb_run_error or gb_metadata is None or gb_predictions is None:
+        if gb_rows.any():
+            rank_results = rank_results.loc[~gb_rows].reset_index(drop=True)
+            rank_result_warnings.append("Gradient Boosting chưa có kết quả hợp lệ nên đã được loại khỏi so sánh.")
+    elif gb_rows.any():
+        gb_metrics, _ = read_csv_report(gb_run_path / "ranking_metrics.csv", MODEL_RESULT_COLUMNS)
+        rank_results.loc[gb_rows, list(MODEL_RESULT_COLUMNS)] = gb_metrics[list(MODEL_RESULT_COLUMNS)].to_numpy()
+for name, (metadata, predictions, run_path, error) in spend_runs.items():
+    if rank_results is None or rank_results.empty:
+        continue
+    rows = rank_results["Model"].eq(name)
+    if error or metadata is None or predictions is None:
+        if rows.any():
+            rank_results = rank_results.loc[~rows].reset_index(drop=True)
+            rank_result_warnings.append(f"{name} chưa có kết quả hợp lệ nên đã được loại khỏi so sánh.")
+    elif rows.any():
+        metrics, _ = read_csv_report(run_path / "ranking_metrics.csv", MODEL_RESULT_COLUMNS)
+        rank_results.loc[rows, list(MODEL_RESULT_COLUMNS)] = metrics[list(MODEL_RESULT_COLUMNS)].to_numpy()
 completed_results = available_model_results(rank_results)
 comparison_results, excluded_models, comparison_warning = comparable_model_results(rank_results)
 
@@ -247,10 +312,20 @@ def model_status_rows():
     if rank_results is not None and not rank_results.empty:
         saved = {row["Model"]: row for _, row in rank_results.iterrows()}
     rows = []
+    run_errors = {
+        "K-Means": rank_run_error, "Logistic Regression": logreg_run_error,
+        "Decision Tree": dt_run_error,
+        "Random Forest": rf_run_error, "Gradient Boosting": gb_run_error,
+        "KNN": knn_run_error, "SVC": svc_run_error,
+        **{name: run[3] for name, run in spend_runs.items()},
+    }
     for model in MODEL_CATALOG:
         result = saved.get(model["name"])
         if result is None:
-            status = "Đã triển khai, chưa có kết quả" if model["implemented"] else "Chưa triển khai"
+            if run_errors.get(model["name"]):
+                status = "Đã chạy nhưng chưa có kết quả hợp lệ"
+            else:
+                status = "Đã triển khai, chưa có kết quả" if model["implemented"] else "Chưa triển khai"
         elif str(result["Status"]).lower() == "completed":
             status = "Đã đánh giá"
         else:
@@ -267,28 +342,122 @@ def model_status_rows():
 
 def render_metric_cards(row):
     columns = st.columns(5)
-    short_labels = (
-        "Độ chính xác",
-        "Độ chính xác TB các hạng",
-        "Nhận diện TB các hạng",
-        "Điểm F1 TB các hạng",
-        "Độ chính xác cân bằng",
-    )
+    short_labels = tuple(label for _, label in METRICS)
     for column, (key, label), short_label in zip(columns, METRICS, short_labels):
-        column.metric(short_label, f"{float(row[key]):.3f}", help=label)
+        value = None if row is None else row.get(key)
+        if value is None or not np.isfinite(float(value)):
+            column.metric(short_label, "N/A", help=label)
+        else:
+            column.metric(short_label, f"{float(value):.3f}", help=label)
 
 
-def render_sample_counts(train_count, test_count):
-    """Render standardized train and test customer count metric cards."""
-    first, second = st.columns(2)
-    first.metric(
-        "Khách hàng dùng để huấn luyện",
-        f"{train_count:,}" if isinstance(train_count, int) else "Chưa có dữ liệu",
+def model_run_context(model_name):
+    """Return the already validated metadata, test predictions, and run error."""
+    contexts = {
+        "K-Means": (rank_metadata, rank_predictions, rank_run_error),
+        "Logistic Regression": (logreg_metadata, logreg_predictions, logreg_run_error),
+        "Decision Tree": (dt_metadata, dt_predictions, dt_run_error),
+        "Random Forest": (rf_metadata, rf_predictions, rf_run_error),
+        "Gradient Boosting": (gb_metadata, gb_predictions, gb_run_error),
+        "KNN": (knn_metadata, knn_predictions, knn_run_error),
+        "SVC": (svc_metadata, svc_predictions, svc_run_error),
+        "Linear Regression": (lr_metadata, lr_predictions, None),
+    }
+    if model_name in spend_runs:
+        metadata, predictions, _, error = spend_runs[model_name]
+        return metadata, predictions, error
+    return contexts.get(model_name, (None, None, None))
+
+
+def render_model_data_summary(metadata, predictions):
+    """Show the shared train/test and input-schema contract for every model."""
+    st.subheader("Thông tin dữ liệu")
+    train_count = metadata.get("n_train_customers") if metadata else None
+    test_count = metadata.get("n_test_customers") if metadata else None
+    if test_count is None and predictions is not None:
+        test_count = len(predictions)
+    evaluation_set_id = (
+        metadata.get("Evaluation_Set_ID", metadata.get("evaluation_set_id", "N/A"))
+        if metadata else "N/A"
     )
-    second.metric(
-        "Khách hàng trong tập kiểm tra",
-        f"{test_count:,}" if isinstance(test_count, int) else "Chưa có dữ liệu",
+    first, second, third = st.columns([1, 1, 1.5], gap="medium")
+    first.metric("Mẫu huấn luyện", f"{int(train_count):,}" if train_count is not None else "N/A")
+    second.metric("Mẫu kiểm tra", f"{int(test_count):,}" if test_count is not None else "N/A")
+    third.metric("Mã tập đánh giá", str(evaluation_set_id or "N/A"))
+    render_method_note("Đặc trưng đầu vào dùng chung: " + " · ".join(FEATURE_COLUMNS) + ".")
+    if metadata is None:
+        st.caption("Chưa có metadata hợp lệ; số mẫu và thông tin tập đánh giá được hiển thị là N/A.")
+
+
+def render_model_common_evaluation(model_name, predictions, run_error):
+    """Render the five shared rank metrics before model-specific diagnostics."""
+    st.subheader("Đánh giá mô hình")
+    metrics, error = (None, run_error) if run_error else compute_common_metrics_from_predictions(predictions)
+    render_metric_cards(metrics)
+    if metrics is not None:
+        st.caption("Năm chỉ số được tính từ nhãn thực tế và dự đoán đã lưu trên cùng tập kiểm tra.")
+    elif run_error:
+        st.warning(
+            f"Chưa thể hiển thị kết quả {model_name} vì dữ liệu lần chạy không đầy đủ hoặc không hợp lệ. "
+            f"Chi tiết: {run_error}"
+        )
+    else:
+        reason = error or "Bảng dự đoán tập kiểm tra chưa sẵn sàng."
+        st.info(f"Chưa có kết quả đánh giá {model_name}; {reason} Các chỉ số đang là N/A.")
+
+
+def render_spend_regression_metrics(predictions, thresholds):
+    """Render the shared four spend metrics for all regression model pages."""
+    st.subheader("Chỉ số chuyên biệt: dự đoán chi tiêu")
+    metrics = None
+    error = None
+    if predictions is None or not {"Spend_true", "Spend_predicted"}.issubset(predictions.columns):
+        error = "Run thiếu chi tiêu thực tế hoặc dự đoán."
+    elif thresholds is None:
+        error = "Run thiếu ngưỡng phân hạng đã lưu cùng mô hình."
+    else:
+        try:
+            metrics = evaluate_spend_regression(
+                predictions["Spend_true"], predictions["Spend_predicted"], thresholds
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            error = f"Không thể tính chỉ số hồi quy: {exc}"
+
+    definitions = (
+        ("MAE", "Sai số tuyệt đối TB (MAE)", True),
+        ("RMSE", "Sai số toàn phương (RMSE)", True),
+        ("Median_AE", "Sai số trung vị (Median AE)", True),
+        ("R2", "Hệ số xác định (R²)", False),
     )
+    columns = st.columns(4)
+    for column, (key, label, currency) in zip(columns, definitions):
+        value = None if metrics is None else metrics.get(key)
+        formatted = "N/A" if value is None else (f"£{float(value):,.2f}" if currency else f"{float(value):.3f}")
+        column.metric(label, formatted)
+    if error:
+        st.caption("N/A — " + error)
+    elif metrics:
+        for note in metrics.get("Metric_Notes", {}).values():
+            st.caption(note)
+
+
+def compute_common_metrics_from_predictions(predictions: pd.DataFrame | None):
+    """Compute the 5 standardized rank metrics directly from test predictions."""
+    if predictions is None or predictions.empty:
+        return None, "Chưa có dữ liệu dự đoán trên tập kiểm tra để tính 5 chỉ số đánh giá chung."
+    rank_columns = {"CustomerRank_true", "CustomerRank_predicted"}
+    if not rank_columns.issubset(predictions.columns):
+        return None, "Bảng dự đoán thiếu cột nhãn hạng thực tế hoặc dự đoán (CustomerRank_true / CustomerRank_predicted)."
+    rank_true = predictions["CustomerRank_true"].astype("string").str.strip()
+    rank_pred = predictions["CustomerRank_predicted"].astype("string").str.strip()
+    if not (
+        rank_true.notna().all()
+        and rank_pred.notna().all()
+        and rank_true.isin(RANK_ORDER).all()
+        and rank_pred.isin(RANK_ORDER).all()
+    ):
+        return None, "Bảng dự đoán chứa nhãn hạng không hợp lệ hoặc bị thiếu."
+    return evaluate_classification(rank_true.to_numpy(), rank_pred.to_numpy()), None
 
 
 def render_rank_distribution_and_predictions(
@@ -306,11 +475,21 @@ def render_rank_distribution_and_predictions(
                 "Dự đoán": int(predictions["CustomerRank_predicted"].eq(rank).sum()),
             }
         )
-    distribution = pd.DataFrame(counts).set_index("Hạng khách hàng")
-    st.subheader("Phân bố hạng thực tế và dự đoán trên tập kiểm tra")
-    st.bar_chart(distribution, color=["#93a7b8", "#137c8b"])
-    with st.expander("Xem bảng phân bố và dự đoán từng khách hàng"):
-        st.dataframe(distribution.reset_index(), width="stretch", hide_index=True)
+    distribution = pd.DataFrame(counts)
+    st.subheader("Phân bố và dự đoán")
+    st.caption("Số khách hàng theo từng hạng trên tập kiểm tra.")
+    render_bar_chart(
+        distribution,
+        x_col="Hạng khách hàng",
+        y_cols=["Thực tế", "Dự đoán"],
+        colors=["#98E3FF", "#4255FF"],
+        height=320,
+        y_title="Số khách hàng",
+        value_format=",.0f",
+        label_max_chars=18,
+    )
+    with st.expander("Bảng phân bố và dự đoán từng khách hàng"):
+        st.dataframe(style_data_table(distribution), width="stretch", hide_index=True)
         base_cols = ["CustomerID", "CustomerRank_true", "CustomerRank_predicted"]
         view_cols = base_cols + [col for col in (extra_view_cols or {}) if col in predictions.columns]
         rename_map = {
@@ -332,48 +511,29 @@ def render_rank_distribution_and_predictions(
                     prediction_view[new_name] = prediction_view[new_name].map(
                         lambda v: f"£{float(v):,.2f}" if pd.notna(v) else ""
                     )
-        st.dataframe(prediction_view, width="stretch", hide_index=True)
+        st.dataframe(style_data_table(prediction_view), width="stretch", hide_index=True, height=360)
     st.caption("Kết quả phản ánh một lần chia tập kiểm tra; chưa phải đánh giá qua nhiều giai đoạn.")
 
 
 def render_kmeans_model():
-    st.subheader("K-Means (thuật toán phân cụm)")
-    st.write(
-        "K-Means tự chia khách hàng thành các cụm dựa trên đặc trưng mua hàng. "
-        "Hạng trong bảng được gán thêm theo tổng tiền, số hóa đơn và số ngày từ lần mua gần nhất; "
-        "đây là quy tắc bổ sung, không phải nhãn mà K-Means tự học."
-    )
-
-    result = completed_results.get("K-Means")
-    if result is not None:
-        st.success("Đã có kết quả phân hạng trên tập kiểm tra.")
-        render_metric_cards(result)
-    elif rank_run_error:
-        st.warning("Chưa thể hiển thị kết quả K-Means vì bảng dự đoán chưa đầy đủ hoặc không hợp lệ.")
-    else:
-        st.info("Chưa có kết quả đánh giá K-Means.")
-
     if rank_metadata is None:
         st.info("Chưa có thông tin cụm từ lần đánh giá hiện hành.")
         return
-
-    train_count = rank_metadata.get("n_train_customers")
-    test_count = rank_metadata.get("n_test_customers") or (len(rank_predictions) if rank_predictions is not None else None)
-    render_sample_counts(train_count, test_count)
 
     diagnostics = rank_metadata.get("train_only_clustering_diagnostics", {})
     silhouette = diagnostics.get("silhouette_score")
     inertia = diagnostics.get("inertia")
     profiles = pd.DataFrame(rank_metadata.get("cluster_profiles_train", []))
+    st.subheader("Chỉ số chuyên biệt: phân cụm")
     kpi1, kpi2, kpi3 = st.columns(3)
     kpi1.metric("Số cụm được tạo", str(len(profiles)))
     kpi2.metric(
         "Độ tách biệt của cụm (Silhouette Score)",
-        f"{float(silhouette):.3f}" if silhouette is not None else "Chưa có dữ liệu",
+        f"{float(silhouette):.3f}" if silhouette is not None else "N/A",
     )
     kpi3.metric(
         "Tổng bình phương khoảng cách trong cụm (Inertia)",
-        f"{float(inertia):,.2f}" if inertia is not None else "Chưa có dữ liệu",
+        f"{float(inertia):,.2f}" if inertia is not None else "N/A",
     )
     st.caption("Hai chỉ số cụm được tính trên tập huấn luyện; chúng không đo độ chính xác của hạng khách hàng.")
 
@@ -393,15 +553,24 @@ def render_kmeans_model():
         }
         profile_view = profiles.rename(columns=profile_columns)
         st.subheader("Đặc điểm cụm và hạng được gán")
-        st.dataframe(profile_view, width="stretch", hide_index=True)
+        st.dataframe(style_data_table(profile_view), width="stretch", hide_index=True)
         st.caption(
             "Điểm đặc trưng kết hợp thứ hạng tương đối của tổng tiền, số hóa đơn và số ngày từ lần mua gần nhất "
             "trong tập huấn luyện; mua gần đây hơn được xem là tích cực hơn."
         )
 
         st.subheader("Điểm đặc trưng theo từng cụm (Business Value Score)")
-        score_chart = profile_view.set_index("Hạng được gán")["Điểm đặc trưng"].sort_values()
-        st.bar_chart(score_chart)
+        score_df = profile_view[["Hạng được gán", "Điểm đặc trưng"]].sort_values("Điểm đặc trưng")
+        render_bar_chart(
+            score_df,
+            x_col="Hạng được gán",
+            y_cols="Điểm đặc trưng",
+            colors="#4255FF",
+            height=320,
+            y_title="Điểm đặc trưng",
+            value_format=".3f",
+            label_max_chars=18,
+        )
 
     rank_distribution = []
     for split_key, split_label in (("train", "Huấn luyện"), ("test", "Kiểm tra")):
@@ -417,7 +586,7 @@ def render_kmeans_model():
             )
     if rank_distribution:
         with st.expander("Phân bố hạng thực tế trong hai tập dữ liệu"):
-            st.dataframe(pd.DataFrame(rank_distribution), width="stretch", hide_index=True)
+            st.dataframe(style_data_table(pd.DataFrame(rank_distribution)), width="stretch", hide_index=True)
 
     if rank_predictions is not None and not rank_predictions.empty:
         render_rank_distribution_and_predictions(
@@ -435,129 +604,109 @@ def render_kmeans_model():
             chart_data = chart_data.rename(columns={"Frequency": "Số hóa đơn", "Monetary": "Tổng tiền mua hàng (£)"})
             chart_data["Mã cụm"] = chart_data.pop("ClusterID").astype(int).map(lambda value: f"Cụm {value}")
             st.subheader("Phân bố khách theo số hóa đơn và tổng tiền mua hàng")
-            st.scatter_chart(
+            render_scatter_chart(
                 chart_data,
-                x="Số hóa đơn",
-                y="Tổng tiền mua hàng (£)",
-                color="Mã cụm",
-                height=330,
+                x_col="Số hóa đơn",
+                y_col="Tổng tiền mua hàng (£)",
+                color_col="Mã cụm",
+                height=340,
             )
 
 
 def render_tree_classification_model(
-    model_title: str,
-    model_description: str,
     model_name: str,
     metadata: dict | None,
     predictions: pd.DataFrame | None,
-    run_error: str | None,
 ):
-    """Render standardized classification model UI for decision tree and ensemble models."""
-    st.subheader(model_title)
-    st.write(model_description)
-
-    result = completed_results.get(model_name)
-    if result is not None:
-        st.success("Đã có kết quả phân hạng trên tập kiểm tra.")
-        render_metric_cards(result)
-    elif run_error:
-        st.warning(f"Chưa thể hiển thị kết quả {model_name} vì dữ liệu lần chạy không đầy đủ hoặc không hợp lệ.")
-    else:
-        st.info(f"Chưa có kết quả đánh giá {model_name}.")
-
+    """Render analysis shared by the direct rank classifiers."""
     if metadata is None or predictions is None:
         return
-
-    train_count = metadata.get("n_train_customers")
-    test_count = len(predictions)
-    render_sample_counts(train_count, test_count)
 
     parameters = metadata.get("model_parameters")
     if isinstance(parameters, dict) and parameters:
         st.caption("Tham số mô hình: " + ", ".join(f"{key} = {value}" for key, value in parameters.items()))
 
-    importances = pd.DataFrame(metadata.get("feature_importances", []))
-    if not importances.empty and {"Feature", "Importance"}.issubset(importances.columns):
-        importance_view = importances.set_index("Feature")["Importance"].sort_values()
+    importances = validated_feature_importances(metadata, model_name)
+    if importances is not None:
+        importances = importances.copy()
+        importances["Đặc trưng lịch sử"] = importances["Feature"].map(FEATURE_NAMES)
+        importance_df = importances[["Đặc trưng lịch sử", "Importance"]].rename(
+            columns={"Importance": "Mức độ đóng góp"}
+        ).sort_values("Mức độ đóng góp")
         st.subheader("Mức độ đóng góp của các đặc trưng")
-        st.bar_chart(importance_view)
+        render_bar_chart(
+            importance_df,
+            x_col="Đặc trưng lịch sử",
+            y_cols="Mức độ đóng góp",
+            colors="#4255FF",
+            height=360,
+            y_title="Mức độ đóng góp",
+            value_format=".3f",
+            label_max_chars=14,
+            label_limit=130,
+        )
 
     render_rank_distribution_and_predictions(predictions)
 
 
+def render_logistic_regression_model():
+    render_tree_classification_model(
+        model_name="Logistic Regression",
+        metadata=logreg_metadata,
+        predictions=logreg_predictions,
+    )
+
+
 def render_decision_tree_model():
     render_tree_classification_model(
-        model_title="Cây quyết định (Decision Tree)",
-        model_description=(
-            "Decision Tree học các quy tắc phân nhánh từ đặc trưng mua hàng để dự đoán hạng khách hàng. "
-            "Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
-        ),
         model_name="Decision Tree",
         metadata=dt_metadata,
         predictions=dt_predictions,
-        run_error=dt_run_error,
     )
 
 
 def render_random_forest_model():
     render_tree_classification_model(
-        model_title="Rừng ngẫu nhiên (Random Forest)",
-        model_description=(
-            "Random Forest kết hợp nhiều cây quyết định trên các mẫu con của dữ liệu và đặc trưng để dự đoán hạng khách hàng. "
-            "Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
-        ),
         model_name="Random Forest",
         metadata=rf_metadata,
         predictions=rf_predictions,
-        run_error=rf_run_error,
     )
+
+
+def render_gradient_boosting_model():
+    render_tree_classification_model(
+        model_name="Gradient Boosting",
+        metadata=gb_metadata, predictions=gb_predictions,
+    )
+    if gb_predictions is not None and not gb_predictions.empty and not gb_run_error:
+        matrix = confusion_matrix(
+            gb_predictions["CustomerRank_true"], gb_predictions["CustomerRank_predicted"], labels=list(RANK_ORDER)
+        )
+        matrix_view = pd.DataFrame(
+            matrix, index=[RANK_DISPLAY_NAMES[rank] for rank in RANK_ORDER],
+            columns=[RANK_DISPLAY_NAMES[rank] for rank in RANK_ORDER],
+        )
+        matrix_view.index.name = "Hạng thực tế"
+        matrix_view.columns.name = "Hạng dự đoán"
+        with st.expander("Ma trận nhầm lẫn giữa các hạng"):
+            st.caption("Hàng là hạng thực tế, cột là hạng dự đoán; mỗi ô là số khách hàng.")
+            st.dataframe(style_data_table(matrix_view), width="stretch")
 
 
 def render_knn_model():
     render_tree_classification_model(
-        model_title="Láng giềng gần nhất (KNN)",
-        model_description=(
-            "KNN phân hạng khách hàng dựa trên nhãn phổ biến của K khách hàng có đặc trưng mua hàng gần nhất "
-            "sau khi chuẩn hóa đặc trưng. Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
-        ),
         model_name="KNN",
         metadata=knn_metadata,
         predictions=knn_predictions,
-        run_error=knn_run_error,
     )
 
 
 def render_svc_model():
     render_tree_classification_model(
-        model_title="Máy véc-tơ hỗ trợ (SVC)",
-        model_description=(
-            "SVC tìm siêu phẳng phân tách tối ưu giữa các hạng khách hàng trong không gian đặc trưng đã chuẩn hóa. "
-            "Các chỉ số dưới đây được tính trên tập kiểm tra đã lưu cùng lần chạy."
-        ),
         model_name="SVC",
         metadata=svc_metadata,
         predictions=svc_predictions,
-        run_error=svc_run_error,
     )
-
-
-def render_agglomerative_model():
-    render_tree_classification_model(
-        model_title="Phân cụm phân cấp (Agglomerative Clustering)",
-        model_description=(
-            "Agglomerative Clustering gom cụm khách hàng theo cấu trúc phân cấp trên đặc trưng đã chuẩn hóa "
-            "và ánh xạ các cụm sang 4 hạng theo thứ tự RFM trên tập huấn luyện."
-        ),
-        model_name="Agglomerative Clustering",
-        metadata=agg_metadata,
-        predictions=agg_predictions,
-        run_error=agg_run_error,
-    )
-    if agg_metadata is not None:
-        diagnostics = agg_metadata.get("train_only_clustering_diagnostics", {})
-        silhouette = diagnostics.get("Silhouette_Score")
-        if isinstance(silhouette, (int, float)):
-            st.metric("Điểm Silhouette (tập huấn luyện)", f"{silhouette:.4f}")
 
 
 def load_latest_linear_regression_run():
@@ -583,280 +732,398 @@ def load_latest_linear_regression_run():
 
 
 def render_linear_regression_model():
-    st.subheader("Hồi quy tuyến tính (Linear Regression)")
-    st.write(
-        "Mô hình Hồi quy tuyến tính dự đoán trực tiếp mức chi tiêu trong 90 ngày tới (FutureSpend) "
-        "dựa trên các đặc trưng hành vi lịch sử. Sau đó, mức chi tiêu dự đoán được chặn dưới tại 0 "
-        "và quy đổi sang 4 hạng (Bronze, Silver, Gold, Diamond) theo ngưỡng P50 và P85 học từ tập huấn luyện."
-    )
-
-    lr_meta, lr_preds = load_latest_linear_regression_run()
-    result = completed_results.get("Linear Regression")
-
-    spend_columns = {"Spend_true", "Spend_predicted"}
-    if lr_preds is not None and not lr_preds.empty and spend_columns.issubset(lr_preds.columns):
-        spend_true = pd.to_numeric(lr_preds["Spend_true"], errors="coerce").to_numpy(dtype=float)
-        spend_pred = pd.to_numeric(lr_preds["Spend_predicted"], errors="coerce").to_numpy(dtype=float)
-        valid = np.isfinite(spend_true) & np.isfinite(spend_pred)
-        if valid.all():
-            st.success("Đã có kết quả dự đoán chi tiêu và quy đổi hạng trên tập kiểm tra.")
-            y_t, y_p = spend_true, spend_pred
-            mae = float(np.mean(np.abs(y_t - y_p)))
-            rmse = float(np.sqrt(np.mean((y_t - y_p) ** 2)))
-            medae = float(np.median(np.abs(y_t - y_p)))
-            r2 = float(r2_score(y_t, y_p))
-
-            accuracy_val = "Chưa có"
-            rank_columns = {"CustomerRank_true", "CustomerRank_predicted"}
-            if rank_columns.issubset(lr_preds.columns):
-                rank_true = lr_preds["CustomerRank_true"].astype("string").str.strip()
-                rank_predicted = lr_preds["CustomerRank_predicted"].astype("string").str.strip()
-                valid_ranks = (
-                    rank_true.notna()
-                    & rank_predicted.notna()
-                    & rank_true.isin(RANK_ORDER)
-                    & rank_predicted.isin(RANK_ORDER)
-                )
-                if valid_ranks.all():
-                    accuracy_val = f"{float(rank_true.eq(rank_predicted).mean()):.3f}"
-
-            cols = st.columns(5)
-            cols[0].metric(
-                "Sai số tuyệt đối TB (MAE)",
-                f"£{mae:,.2f}",
-                help="Mean Absolute Error: Trung bình sai lệch tuyệt đối giữa chi tiêu thực tế và chi tiêu dự đoán.",
-            )
-            cols[1].metric(
-                "Sai số toàn phương (RMSE)",
-                f"£{rmse:,.2f}",
-                help="Root Mean Squared Error: Đo lường độ lớn sai số bình phương trung bình.",
-            )
-            cols[2].metric(
-                "Sai số trung vị (Median AE)",
-                f"£{medae:,.2f}",
-                help="Median Absolute Error: Trung vị sai số tuyệt đối, ít chịu ảnh hưởng bởi khách chi tiêu đột biến.",
-            )
-            cols[3].metric(
-                "Hệ số xác định (R²)",
-                f"{r2:.3f}",
-                help="R-squared: Tỷ lệ phương sai chi tiêu thực tế được giải thích bởi mô hình.",
-            )
-            cols[4].metric(
-                "Độ chính xác quy đổi hạng",
-                accuracy_val,
-                help="Độ chính xác sau khi chuyển đổi chi tiêu dự đoán sang 4 hạng khách hàng qua ngưỡng P50 và P85.",
-            )
-        else:
-            st.warning("Không thể tính chỉ số hồi quy vì dữ liệu chi tiêu thực tế hoặc dự đoán không hợp lệ.")
-    elif lr_preds is not None and not lr_preds.empty:
-        st.warning("Run Linear Regression thiếu chi tiêu thực tế hoặc dự đoán; không thể tính chỉ số hồi quy.")
-    elif result is not None:
-        st.warning("Run Linear Regression chưa lưu đủ dữ liệu chi tiêu để tính các chỉ số hồi quy.")
-    else:
-        st.info("Chưa có kết quả đánh giá Hồi quy tuyến tính.")
-
-    if lr_meta is None:
+    thresholds = lr_metadata.get("rank_thresholds") if lr_metadata else None
+    render_spend_regression_metrics(lr_predictions, thresholds)
+    if lr_metadata is None:
         return
-
-    train_count = lr_meta.get("n_train_customers")
-    test_count = lr_meta.get("n_test_customers") or (len(lr_preds) if lr_preds is not None else None)
-    render_sample_counts(train_count, test_count)
-
-    thresholds = lr_meta.get("rank_thresholds", {})
     if thresholds:
         q50 = float(thresholds.get("q50", 0))
         q85 = float(thresholds.get("q85", 0))
         st.caption(
-            f"Tham số mô hình: fit_intercept = True | Ngưỡng phân hạng chi tiêu: "
+            f"Tham số mô hình: fit_intercept = True. Ngưỡng phân hạng train-only: "
             f"P50 (Silver -> Gold) = £{q50:,.2f}, P85 (Gold -> Diamond) = £{q85:,.2f}"
         )
 
-    coefs = pd.DataFrame(lr_meta.get("coefficients", []))
+    coefs = pd.DataFrame(lr_metadata.get("coefficients", []))
     if not coefs.empty and {"Feature", "Coefficient"}.issubset(coefs.columns):
         st.subheader("Trọng số ảnh hưởng của các đặc trưng (Feature Coefficients)")
-        st.write(
-            "Hệ số dương biểu thị đặc trưng thúc đẩy chi tiêu tương lai; "
-            "hệ số âm biểu thị đặc trưng làm giảm chi tiêu tương lai."
+        st.write("Dấu của hệ số mô tả mối liên hệ trong mô hình đã chuẩn hóa; không chứng minh quan hệ nhân quả.")
+        coef_sorted = coefs.sort_values("Coefficient", ascending=True).copy()
+        coef_sorted["Đặc trưng"] = coef_sorted["Feature"].map(lambda f: FEATURE_NAMES.get(f, f))
+        coef_df = coef_sorted[["Đặc trưng", "Coefficient"]].rename(columns={"Coefficient": "Hệ số (Beta)"})
+        render_bar_chart(
+            coef_df,
+            x_col="Đặc trưng",
+            y_cols="Hệ số (Beta)",
+            colors="#4255FF",
+            height=360,
+            y_title="Hệ số (Beta)",
+            value_format=",.2f",
+            label_max_chars=14,
+            label_limit=130,
         )
-        coef_sorted = coefs.sort_values("Coefficient", ascending=True)
-        st.bar_chart(coef_sorted.set_index("Feature")["Coefficient"])
         with st.expander("Xem bảng trọng số hệ số hồi quy"):
             coef_display = coefs.copy()
             coef_display["Tên đặc trưng"] = coef_display["Feature"].map(lambda f: FEATURE_NAMES.get(f, f))
             coef_display["Hệ số (Beta)"] = coef_display["Coefficient"].map(lambda v: f"{v:,.2f}")
-            st.dataframe(coef_display[["Tên đặc trưng", "Feature", "Hệ số (Beta)"]], width="stretch", hide_index=True)
+            st.dataframe(style_data_table(coef_display[["Tên đặc trưng", "Feature", "Hệ số (Beta)"]]), width="stretch", hide_index=True)
 
-    if lr_preds is not None and not lr_preds.empty and {"CustomerRank_true", "CustomerRank_predicted"}.issubset(lr_preds.columns):
+    if lr_predictions is not None and not lr_predictions.empty and {"CustomerRank_true", "CustomerRank_predicted"}.issubset(lr_predictions.columns):
         extra_cols = {}
-        if "Spend_true" in lr_preds.columns:
+        if "Spend_true" in lr_predictions.columns:
             extra_cols["Spend_true"] = "Chi tiêu thực tế (£)"
-        if "Spend_predicted" in lr_preds.columns:
+        if "Spend_predicted" in lr_predictions.columns:
             extra_cols["Spend_predicted"] = "Chi tiêu dự đoán (£)"
-        render_rank_distribution_and_predictions(lr_preds, extra_view_cols=extra_cols)
+        render_rank_distribution_and_predictions(lr_predictions, extra_view_cols=extra_cols)
 
 
-with st.sidebar:
-    st.title("Phân hạng khách hàng")
-    page = st.radio("Điều hướng", ["Tổng quan", "Mô hình", "So sánh mô hình", "Dữ liệu khách hàng"])
+def render_spend_regression_model(model_name):
+    """Render regression-specific metrics and feature analysis."""
+    metadata, predictions, _, error = spend_runs[model_name]
+    thresholds = metadata.get("rank_thresholds") if metadata else None
+    render_spend_regression_metrics(None if error else predictions, None if error else thresholds)
+    if error:
+        st.warning(f"Chưa thể hiển thị kết quả {model_name} vì dữ liệu lần chạy không đầy đủ hoặc không hợp lệ.")
+        return
+    if metadata is None or predictions is None:
+        st.info(f"Chưa có kết quả đánh giá {model_name} nên chưa thể tính 5 chỉ số đánh giá chung.")
+        return
+    thresholds = metadata["rank_thresholds"]
+    parameters = metadata.get("model_parameters", {})
+    st.caption(
+        "Tham số mô hình: " + ", ".join(f"{key} = {value}" for key, value in parameters.items())
+        + f" | Ngưỡng phân hạng chi tiêu: P50 = £{thresholds['q50']:,.2f}, P85 = £{thresholds['q85']:,.2f}"
+    )
+    if model_name == "Ridge Regression":
+        records = metadata.get("coefficients")
+        coefs = pd.DataFrame(records) if isinstance(records, list) else pd.DataFrame()
+        valid = not coefs.empty and {"Feature", "Coefficient"}.issubset(coefs.columns)
+        if valid:
+            coefs["Coefficient"] = pd.to_numeric(coefs["Coefficient"], errors="coerce")
+            valid = (set(coefs["Feature"]) == set(FEATURE_REPORT_COLUMNS) - {"CustomerID"}
+                     and len(coefs) == 6 and coefs["Feature"].is_unique
+                     and np.isfinite(coefs["Coefficient"].to_numpy()).all())
+        if valid:
+            st.subheader("Trọng số ảnh hưởng của các đặc trưng (Feature Coefficients)")
+            st.write("Hệ số ứng với đặc trưng đã chuẩn hóa. Dấu của hệ số mô tả mối liên hệ trong mô hình, không chứng minh quan hệ nhân quả.")
+            ridge_sorted = coefs.sort_values("Coefficient").copy()
+            ridge_sorted["Đặc trưng"] = ridge_sorted["Feature"].map(lambda f: FEATURE_NAMES.get(f, f))
+            ridge_df = ridge_sorted[["Đặc trưng", "Coefficient"]].rename(columns={"Coefficient": "Hệ số (Beta)"})
+            render_bar_chart(
+                ridge_df,
+                x_col="Đặc trưng",
+                y_cols="Hệ số (Beta)",
+                colors="#4255FF",
+                height=360,
+                y_title="Hệ số (Beta)",
+                value_format=",.2f",
+                label_max_chars=14,
+                label_limit=130,
+            )
+            with st.expander("Xem bảng trọng số hệ số hồi quy"):
+                coefs["Tên đặc trưng"] = coefs["Feature"].map(FEATURE_NAMES)
+                coefs["Hệ số (Beta)"] = coefs["Coefficient"].map(lambda value: f"{value:,.2f}")
+                st.dataframe(style_data_table(coefs[["Tên đặc trưng", "Feature", "Hệ số (Beta)"]]), width="stretch", hide_index=True)
+        else:
+            st.info("Chưa có bảng hệ số hồi quy hợp lệ.")
+    else:
+        importances = validated_feature_importances(metadata, model_name)
+        if importances is not None:
+            st.subheader("Mức độ đóng góp của các đặc trưng")
+            importances = importances.copy()
+            importances["Đặc trưng lịch sử"] = importances["Feature"].map(FEATURE_NAMES)
+            rfr_df = importances[["Đặc trưng lịch sử", "Importance"]].rename(
+                columns={"Importance": "Mức độ đóng góp"}
+            ).sort_values("Mức độ đóng góp")
+            render_bar_chart(
+                rfr_df,
+                x_col="Đặc trưng lịch sử",
+                y_cols="Mức độ đóng góp",
+                colors="#4255FF",
+                height=360,
+                y_title="Mức độ đóng góp",
+                value_format=".3f",
+                label_max_chars=14,
+                label_limit=130,
+            )
+        else:
+            st.info("Chưa có dữ liệu hợp lệ về mức độ đóng góp của đặc trưng.")
+    render_rank_distribution_and_predictions(predictions, extra_view_cols={
+        "Spend_true": "Chi tiêu thực tế (£)", "Spend_predicted": "Chi tiêu dự đoán (£)",
+    })
 
-    st.markdown("---")
-    with st.expander("🚀 Huấn luyện mô hình từ UI", expanded=False):
-        st.write("Huấn luyện mô hình trực tiếp mà không cần dòng lệnh.")
-        trainable_models = [
-            "Hồi quy tuyến tính (Linear Regression)",
-            "K-Means (phân cụm)",
-            "Cây quyết định (Decision Tree)",
-            "Rừng ngẫu nhiên (Random Forest)",
-            "Láng giềng gần nhất (KNN)",
-            "Máy véc-tơ hỗ trợ (SVC)",
-            "Phân cụm phân cấp (Agglomerative Clustering)",
-        ]
-        selected_train_model = st.selectbox("Chọn mô hình huấn luyện", trainable_models, key="ui_train_model")
 
-        train_test_size = st.slider("Tỷ lệ tập kiểm tra (Test size)", 0.1, 0.4, 0.2, step=0.05, key="ui_train_test_size")
+lr_metadata, lr_predictions = load_latest_linear_regression_run()
+comparison_results, contract_excluded = comparable_run_results(comparison_results, {
+    "K-Means": (rank_metadata, rank_predictions),
+    "Logistic Regression": (logreg_metadata, logreg_predictions),
+    "Decision Tree": (dt_metadata, dt_predictions),
+    "Random Forest": (rf_metadata, rf_predictions),
+    "Gradient Boosting": (gb_metadata, gb_predictions),
+    "KNN": (knn_metadata, knn_predictions),
+    "SVC": (svc_metadata, svc_predictions),
+    "Linear Regression": (lr_metadata, lr_predictions),
+    **{name: (run[0], run[1]) for name, run in spend_runs.items()},
+})
+if contract_excluded:
+    rank_result_warnings.append(
+        "Không đưa vào so sánh các kết quả thiếu dữ liệu đối chiếu hoặc khác kỳ quan sát, "
+        "ngưỡng phân hạng hay nhãn kiểm tra: " + ", ".join(map(model_display_name, contract_excluded)) + "."
+    )
+
+
+def render_training_workspace(workspace="preloaded"):
+    """Keep existing training dispatch inside the active ranking workspace."""
+    from src.dashboard_training import render_training_source
+
+    with st.container(border=True, key=f"{workspace}_training_panel"):
+        st.subheader("Huấn luyện mô hình")
+        if workspace == "new":
+            st.caption(
+                "Dành cho CSV chứa lịch sử giao dịch thô, gồm nhiều hóa đơn; dùng để huấn luyện lại mô hình."
+            )
+        with st.container(key=f"{workspace}_model_selector"):
+            selector_col, description_col = st.columns([1.25, 1.5], gap="large", vertical_alignment="center")
+            with selector_col:
+                selected_train_name = render_model_selector(
+                    MODEL_NAMES, MODEL_SELECTOR_DISPLAY_NAMES, MODEL_TYPE_LABELS,
+                    label="Chọn mô hình",
+                    key="ui_page_model" if workspace == "preloaded" else "prediction_model",
+                )
+            with description_col:
+                st.caption(MODEL_LESSONS[selected_train_name]["purpose"])
+            st.subheader(model_display_name(selected_train_name))
+        selected_train_info = next(item for item in MODEL_CATALOG if item["name"] == selected_train_name)
+        train_test_size = 0.2
         train_clusters = 4
+        train_logreg_c = 1.0
+        train_logreg_max_iter = 1000
+        train_logreg_solver = "lbfgs"
+        train_logreg_class_weight = None
         train_knn_neighbors = 5
         train_svc_c = 1.0
         train_svc_kernel = "rbf"
-        train_agg_clusters = 4
-        train_agg_linkage = "ward"
-        if "K-Means" in selected_train_model:
-            train_clusters = st.number_input("Số cụm K-Means", min_value=4, max_value=10, value=4, step=1, key="ui_train_clusters")
-        elif "KNN" in selected_train_model:
-            train_knn_neighbors = st.number_input("Số láng giềng gần nhất (K)", min_value=1, max_value=50, value=5, step=1, key="ui_train_knn_neighbors")
-        elif "SVC" in selected_train_model:
-            train_svc_c = st.number_input("Tham số điều chuẩn (C)", min_value=0.01, max_value=100.0, value=1.0, step=0.5, key="ui_train_svc_c")
-            train_svc_kernel = st.selectbox("Hàm nhân (Kernel)", ["rbf", "linear", "poly", "sigmoid"], index=0, key="ui_train_svc_kernel")
-        elif "Agglomerative" in selected_train_model:
-            train_agg_clusters = st.number_input("Số cụm Agglomerative", min_value=4, max_value=10, value=4, step=1, key="ui_train_agg_clusters")
-            train_agg_linkage = st.selectbox("Phương pháp liên kết (Linkage)", ["ward", "complete", "average", "single"], index=0, key="ui_train_agg_linkage")
+        spend_parameters = {}
+        spend_random_state = 42
+        if not selected_train_info["implemented"]:
+            st.info(f"Mô hình {model_display_name(selected_train_name)} chưa được triển khai.")
+        else:
+            split_column, parameters_column = st.columns([1, 1], gap="large")
+            with split_column:
+                st.markdown("#### Tập đánh giá")
+                train_test_size = st.slider("Tỷ lệ tập kiểm tra (Test size)", 0.1, 0.4, 0.2, step=0.05, key=f"{workspace}_train_test_size")
+            with parameters_column, st.container(key=f"{workspace}_model_parameters"):
+                st.markdown("#### Tham số mô hình")
+                if selected_train_name == "K-Means":
+                    train_clusters = st.number_input("Số cụm K-Means", min_value=4, max_value=10, value=4, step=1, key=f"{workspace}_train_clusters")
+                elif selected_train_name == "Logistic Regression":
+                    train_logreg_c = st.number_input("Tham số điều chuẩn (C)", min_value=0.01, max_value=100.0, value=1.0, step=0.5, key=f"{workspace}_train_logreg_c")
+                    train_logreg_max_iter = st.number_input("Số vòng lặp tối đa (max_iter)", min_value=100, max_value=10000, value=1000, step=100, key=f"{workspace}_train_logreg_max_iter")
+                    train_logreg_solver = st.selectbox("Thuật toán tối ưu (solver)", ["lbfgs", "liblinear", "newton-cg", "sag", "saga"], index=0, key=f"{workspace}_train_logreg_solver")
+                    class_weight_choice = st.selectbox("Trọng số lớp (class_weight)", ["Không dùng (None)", "Cân bằng (balanced)"], index=0, key=f"{workspace}_train_logreg_class_weight")
+                    train_logreg_class_weight = "balanced" if class_weight_choice == "Cân bằng (balanced)" else None
+                elif selected_train_name == "KNN":
+                    train_knn_neighbors = st.number_input("Số láng giềng gần nhất (K)", min_value=1, max_value=50, value=5, step=1, key=f"{workspace}_train_knn_neighbors")
+                elif selected_train_name == "SVC":
+                    train_svc_c = st.number_input("Tham số điều chuẩn (C)", min_value=0.01, max_value=100.0, value=1.0, step=0.5, key=f"{workspace}_train_svc_c")
+                    train_svc_kernel = st.selectbox("Hàm nhân (Kernel)", ["rbf", "linear", "poly", "sigmoid"], index=0, key=f"{workspace}_train_svc_kernel")
+                elif selected_train_name == "Ridge Regression":
+                    spend_parameters["alpha"] = st.number_input("Mức điều chuẩn Ridge (alpha)", min_value=0.0, value=1.0, step=0.1, key=f"{workspace}_train_ridge_alpha")
+                elif selected_train_name == "Random Forest Regressor":
+                    spend_parameters["n_estimators"] = st.number_input("Số cây hồi quy", min_value=1, max_value=1000, value=100, key=f"{workspace}_train_rfr_estimators")
+                    depth = st.number_input("Độ sâu tối đa (0: không giới hạn)", min_value=0, max_value=100, value=10, key=f"{workspace}_train_rfr_depth")
+                    spend_parameters["max_depth"] = int(depth) or None
+                    spend_parameters["min_samples_split"] = st.number_input("Số mẫu tối thiểu để chia nhánh", min_value=2, value=2, key=f"{workspace}_train_rfr_split")
+                    spend_parameters["min_samples_leaf"] = st.number_input("Số mẫu tối thiểu ở lá", min_value=1, value=2, key=f"{workspace}_train_rfr_leaf")
+                    spend_random_state = st.number_input("Hạt giống ngẫu nhiên (random_state)", min_value=0, max_value=2147483647, value=42, key=f"{workspace}_train_rfr_seed")
+                else:
+                    st.caption("Sử dụng tham số mặc định của pipeline hiện hành; random_state = 42.")
 
-        if st.button("Bắt đầu huấn luyện", key="ui_train_button"):
-            from src.data_loader import load_data
-            from src.train import run_training, save_experiment
-            import datetime
-
-            raw_data_file = DATA_ROOT / "raw" / "Online Retail.xlsx"
-            if not raw_data_file.is_file():
-                st.error("Không tìm thấy file data/raw/Online Retail.xlsx. Vui lòng đặt file vào thư mục data/raw/")
+        training_source = None
+        training_error = None
+        if workspace == "new":
+            training_source, training_error = render_training_source(
+                float(train_test_size), selected_train_name,
+                int(train_clusters), int(train_knn_neighbors), int(spend_random_state),
+            )
+        else:
+            st.caption("Nguồn huấn luyện: dữ liệu giao dịch Online Retail được nạp sẵn.")
+            if not (DATA_ROOT / "raw" / "Online Retail.xlsx").is_file():
+                training_error = "Chưa có tệp Online Retail.xlsx trong data/raw để huấn luyện."
+                st.info(training_error)
+        last_training = st.session_state.get(f"{workspace}_last_training_result")
+        if last_training and last_training["model"] == selected_train_name:
+            st.success(f"Đã huấn luyện · {model_display_name(selected_train_name)} · {last_training['folder']}")
+        else:
+            st.caption("Trạng thái: chưa có lần huấn luyện mới cho mô hình này trong phiên.")
+        _, action_column, _ = st.columns([1, 1, 1], gap="small")
+        with action_column, st.container(key=f"{workspace}_train_action"):
+            start_training = st.button(
+                "Bắt đầu huấn luyện", key=f"{workspace}_train_button", type="primary",
+                disabled=not selected_train_info["implemented"] or training_error is not None,
+            )
+        if start_training:
+            if not selected_train_info["implemented"]:
+                st.warning(f"Mô hình {model_display_name(selected_train_name)} chưa được triển khai.")
             else:
-                with st.spinner("Đang đọc dữ liệu và huấn luyện mô hình... Vui lòng đợi trong giây lát."):
-                    try:
-                        transactions = load_data(raw_data_file)
-                        if "Linear" in selected_train_model:
-                            model_key = "linear_regression"
-                        elif "Decision Tree" in selected_train_model:
-                            model_key = "decision_tree"
-                        elif "Random Forest" in selected_train_model:
-                            model_key = "random_forest"
-                        elif "KNN" in selected_train_model:
-                            model_key = "knn"
-                        elif "SVC" in selected_train_model:
-                            model_key = "svc"
-                        elif "Agglomerative" in selected_train_model:
-                            model_key = "agglomerative"
-                        else:
-                            model_key = "kmeans"
-                        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-                        out_dir = RUNS_DIR / f"rank-{model_key}-{timestamp}"
+                from src.data_loader import load_data
+                from src.train import run_training, save_experiment
+                import datetime
 
-                        if model_key == "decision_tree":
-                            from src.train_decision_tree import (
-                                run_training as run_decision_tree_training,
-                                save_experiment as save_decision_tree_experiment,
-                            )
+                raw_data_file = DATA_ROOT / "raw" / "Online Retail.xlsx"
+                if workspace == "preloaded" and not raw_data_file.is_file():
+                    st.error("Không tìm thấy file data/raw/Online Retail.xlsx. Vui lòng đặt file vào thư mục data/raw/")
+                else:
+                    with st.spinner("Đang đọc dữ liệu và huấn luyện mô hình... Vui lòng đợi trong giây lát."):
+                        try:
+                            transactions = training_source if workspace == "new" else load_data(raw_data_file)
+                            model_key = MODEL_KEY_BY_NAME[selected_train_name]
+                            timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                            run_root = OUTPUTS_ROOT / "new_customer_runs" if workspace == "new" else RUNS_DIR
+                            out_dir = run_root / f"rank-{model_key}-{timestamp}"
 
-                            train_result = run_decision_tree_training(
-                                transactions,
-                                test_size=float(train_test_size),
-                                random_state=42,
-                            )
-                            save_decision_tree_experiment(train_result, out_dir)
-                        elif model_key == "random_forest":
-                            from src.train_random_forest import (
-                                run_training as run_random_forest_training,
-                                save_experiment as save_random_forest_experiment,
-                            )
+                            if model_key in {"ridge_regression", "random_forest_regressor"}:
+                                train_result = run_training(
+                                    transactions, model_name=model_key, test_size=float(train_test_size),
+                                    random_state=int(spend_random_state), model_params=spend_parameters,
+                                )
+                                save_experiment(train_result, out_dir)
+                            elif model_key == "logistic_regression":
+                                from src.models.train_logistic_regression import (
+                                    run_training as run_logistic_regression_training,
+                                    save_experiment as save_logistic_regression_experiment,
+                                )
 
-                            train_result = run_random_forest_training(
-                                transactions,
-                                test_size=float(train_test_size),
-                                random_state=42,
-                            )
-                            save_random_forest_experiment(train_result, out_dir)
-                        elif model_key == "knn":
-                            from src.models.train_knn import (
-                                run_training as run_knn_training,
-                                save_experiment as save_knn_experiment,
-                            )
+                                train_result = run_logistic_regression_training(
+                                    transactions,
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                    C=float(train_logreg_c),
+                                    max_iter=int(train_logreg_max_iter),
+                                    solver=str(train_logreg_solver),
+                                    class_weight=train_logreg_class_weight,
+                                )
+                                save_logistic_regression_experiment(train_result, out_dir)
+                            elif model_key == "decision_tree":
+                                from src.train_decision_tree import (
+                                    run_training as run_decision_tree_training,
+                                    save_experiment as save_decision_tree_experiment,
+                                )
 
-                            train_result = run_knn_training(
-                                transactions,
-                                test_size=float(train_test_size),
-                                random_state=42,
-                                n_neighbors=int(train_knn_neighbors),
-                            )
-                            save_knn_experiment(train_result, out_dir)
-                        elif model_key == "svc":
-                            from src.models.train_svc import (
-                                run_training as run_svc_training,
-                                save_experiment as save_svc_experiment,
-                            )
+                                train_result = run_decision_tree_training(
+                                    transactions,
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                )
+                                save_decision_tree_experiment(train_result, out_dir)
+                            elif model_key == "random_forest":
+                                from src.train_random_forest import (
+                                    run_training as run_random_forest_training,
+                                    save_experiment as save_random_forest_experiment,
+                                )
 
-                            train_result = run_svc_training(
-                                transactions,
-                                test_size=float(train_test_size),
-                                random_state=42,
-                                C=float(train_svc_c),
-                                kernel=str(train_svc_kernel),
-                            )
-                            save_svc_experiment(train_result, out_dir)
-                        elif model_key == "agglomerative":
-                            import importlib.util
-                            import sys
+                                train_result = run_random_forest_training(
+                                    transactions,
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                )
+                                save_random_forest_experiment(train_result, out_dir)
+                            elif model_key == "gradient_boosting":
+                                from src.train_gradient_boosting import (
+                                    run_training as run_gradient_boosting_training,
+                                    save_experiment as save_gradient_boosting_experiment,
+                                )
 
-                            agg_path = PROJECT_ROOT / "src" / "models" / "train_Agglomerative _Clustering.py"
-                            spec = importlib.util.spec_from_file_location("train_agglomerative_clustering", agg_path)
-                            agg_module = importlib.util.module_from_spec(spec)
-                            sys.modules[spec.name] = agg_module
-                            spec.loader.exec_module(agg_module)
+                                train_result = run_gradient_boosting_training(
+                                    transactions, test_size=float(train_test_size), random_state=42,
+                                )
+                                save_gradient_boosting_experiment(train_result, out_dir)
+                            elif model_key == "knn":
+                                from src.models.train_knn import (
+                                    run_training as run_knn_training,
+                                    save_experiment as save_knn_experiment,
+                                )
 
-                            train_result = agg_module.run_training(
-                                transactions,
-                                test_size=float(train_test_size),
-                                random_state=42,
-                                n_clusters=int(train_agg_clusters),
-                                linkage=str(train_agg_linkage),
-                            )
-                            agg_module.save_experiment(train_result, out_dir)
-                        else:
-                            train_result = run_training(
-                                transactions,
-                                model_name=model_key,
-                                n_clusters=int(train_clusters),
-                                test_size=float(train_test_size),
-                                random_state=42,
-                            )
-                            save_experiment(train_result, out_dir)
-                        st.success(f"Huấn luyện thành công! Kết quả lưu tại: {out_dir.name}")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Lỗi khi huấn luyện: {exc}")
+                                train_result = run_knn_training(
+                                    transactions,
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                    n_neighbors=int(train_knn_neighbors),
+                                )
+                                save_knn_experiment(train_result, out_dir)
+                            elif model_key == "svc":
+                                from src.models.train_svc import (
+                                    run_training as run_svc_training,
+                                    save_experiment as save_svc_experiment,
+                                )
+
+                                train_result = run_svc_training(
+                                    transactions,
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                    C=float(train_svc_c),
+                                    kernel=str(train_svc_kernel),
+                                )
+                                save_svc_experiment(train_result, out_dir)
+                            else:
+                                train_result = run_training(
+                                    transactions,
+                                    model_name=model_key,
+                                    n_clusters=int(train_clusters),
+                                    test_size=float(train_test_size),
+                                    random_state=42,
+                                )
+                                save_experiment(train_result, out_dir)
+                            st.session_state[f"{workspace}_last_training_result"] = {
+                                "model": selected_train_name,
+                                "folder": out_dir.name,
+                            }
+                            st.success(f"Huấn luyện thành công! Kết quả lưu tại: {out_dir.name}")
+                            load_report.clear()
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Lỗi khi huấn luyện: {exc}")
+
+    return selected_train_name
 
 
-if page == "Tổng quan":
-    st.title("Tổng quan")
+page = render_top_navigation()
+ranking_source = None
+if page == "Phân hạng khách hàng":
+    ranking_source = st.session_state.get("ranking_source", RANKING_SOURCES[0])
+    if ranking_source not in RANKING_SOURCES:
+        ranking_source = RANKING_SOURCES[0]
+        st.session_state["ranking_source"] = ranking_source
+    render_page_header(
+        "Phân hạng khách hàng",
+        f"{ranking_source} — cấu hình mô hình và xem kết quả phân hạng.",
+    )
+
+
+if page == "Phân hạng khách hàng" and ranking_source == "Phân hạng từ dữ liệu mới":
+    from src.prediction_dashboard import render_prediction_page
+
+    render_prediction_page(
+        RUNS_DIR, MODEL_DISPLAY_NAMES, FEATURE_NAMES, render_metric_cards,
+        render_training=lambda: render_training_workspace("new"),
+        new_runs_dir=OUTPUTS_ROOT / "new_customer_runs",
+    )
+
+elif page == "Tổng quan":
+    render_page_header(
+        "Tổng quan",
+        "Theo dõi quy trình phân hạng, các nhóm khách hàng và kết quả đánh giá trên tập kiểm tra.",
+    )
     if customers is None:
         st.warning("Chưa có dữ liệu đặc trưng khách hàng để hiển thị.")
     else:
         total_customers = len(customers)
         total_historical_spend = float(customers["Monetary"].sum())
-        profile_count = len(rank_metadata.get("cluster_profiles_train", [])) if rank_metadata else 0
         model_status = "Đã đánh giá" if "K-Means" in completed_results else "Chưa có kết quả đánh giá"
-        first, second, third, fourth = st.columns(4)
-        first.metric("Khách hàng có dữ liệu lịch sử", f"{total_customers:,}")
-        second.metric("Số cụm K-Means (phân cụm)", str(profile_count) if profile_count else "Chưa có dữ liệu")
-        third.metric("Tổng tiền mua hàng lịch sử", f"£{total_historical_spend:,.0f}")
+        first, second, third, fourth = st.columns([1, 1, 1.2, 1], gap="medium")
+        first.metric("Khách hàng có dữ liệu", f"{total_customers:,}")
+        second.metric("Mô hình đã triển khai", str(sum(item["implemented"] for item in MODEL_CATALOG)))
+        third.metric("Tổng chi tiêu lịch sử", f"£{total_historical_spend:,.0f}")
         fourth.metric("Trạng thái đánh giá", model_status)
 
     if rank_predictions is None or rank_predictions.empty:
@@ -871,18 +1138,33 @@ if page == "Tổng quan":
                 "Dự đoán (tập kiểm tra)": predicted.values,
             }
         )
-        st.subheader("Phân bố hạng khách hàng")
-        st.dataframe(distribution, width="stretch", hide_index=True)
-        st.bar_chart(distribution.set_index("Hạng khách hàng"), color=["#93a7b8", "#137c8b"])
-
         most_predicted = predicted.idxmax()
-        st.write(
-            f"Hạng được dự đoán nhiều nhất là {RANK_DISPLAY_NAMES[most_predicted]} "
-            f"({int(predicted[most_predicted]):,}/{len(rank_predictions):,} khách kiểm tra)."
-        )
+        chart_column, context_column = st.columns([1.65, 1], gap="large")
+        with chart_column:
+            st.subheader("Phân bố hạng khách hàng")
+            st.caption("Đối chiếu số khách thực tế và số dự đoán trong tập kiểm tra.")
+            render_bar_chart(
+                distribution,
+                x_col="Hạng khách hàng",
+                y_cols=["Thực tế (tập kiểm tra)", "Dự đoán (tập kiểm tra)"],
+                colors=["#98E3FF", "#4255FF"],
+                height=340,
+                y_title="Số khách hàng",
+                value_format=",.0f",
+                label_max_chars=18,
+            )
+        with context_column:
+            st.subheader("Đọc nhanh kết quả")
+            st.dataframe(style_data_table(distribution), width="stretch", hide_index=True)
+            st.markdown(
+                f'<div class="cr-callout"><strong>Hạng dự đoán phổ biến nhất</strong><br>'
+                f'{RANK_DISPLAY_NAMES[most_predicted]} · {int(predicted[most_predicted]):,} trong '
+                f'{len(rank_predictions):,} khách kiểm tra</div>',
+                unsafe_allow_html=True,
+            )
         if "K-Means" in completed_results:
             result = completed_results["K-Means"]
-            st.write(
+            st.caption(
                 f"Trên tập kiểm tra, độ chính xác là {result['Accuracy']:.1%}; "
                 f"độ chính xác cân bằng là {result['Balanced_Accuracy']:.1%}."
             )
@@ -892,73 +1174,137 @@ if page == "Tổng quan":
         "Bronze (Đồng) biểu thị khách hàng không có chi tiêu dương trong kỳ tương lai được dùng để xây dựng nhãn đánh giá. "
         "Điều này không có nghĩa khách hàng không có giá trị lâu dài hoặc chắc chắn sẽ không mua hàng trong tương lai."
     )
+    if comparison_results is not None and not comparison_results.empty:
+        st.subheader("Kết quả đánh giá nổi bật")
+        best = comparison_results.sort_values("F1_Macro", ascending=False).iloc[0]
+        st.caption(f"Macro F1 cao nhất trong các kết quả đủ điều kiện so sánh: {model_display_name(best['Model'])}.")
+        render_metric_cards(best)
 
 
-elif page == "Mô hình":
-    st.title("Mô hình")
-    selected = st.selectbox(
-        "Chọn mô hình",
-        [item["name"] for item in MODEL_CATALOG],
-        format_func=model_display_name,
-    )
-    model_info = next(item for item in MODEL_CATALOG if item["name"] == selected)
-    st.caption(f"Loại mô hình: {MODEL_TYPE_NAMES.get(model_info['type'], model_info['type'])}")
+elif page == "Phân hạng khách hàng":
+    selected = render_training_workspace()
+    metadata, predictions, run_error = model_run_context(selected)
+    render_model_common_evaluation(selected, predictions, run_error)
+    render_model_data_summary(metadata, predictions)
     if selected == "K-Means":
         render_kmeans_model()
+    elif selected == "Logistic Regression":
+        render_logistic_regression_model()
     elif selected == "Decision Tree":
         render_decision_tree_model()
     elif selected == "Random Forest":
         render_random_forest_model()
+    elif selected == "Gradient Boosting":
+        render_gradient_boosting_model()
     elif selected == "KNN":
         render_knn_model()
     elif selected == "SVC":
         render_svc_model()
-    elif selected == "Agglomerative Clustering":
-        render_agglomerative_model()
     elif selected == "Linear Regression":
         render_linear_regression_model()
-    elif not model_info["implemented"]:
-        st.info("Chưa triển khai")
-    else:
-        result = completed_results.get(selected)
-        if result is None:
-            st.info("Chưa có kết quả đánh giá hợp lệ.")
-        else:
-            st.success("Đã có kết quả phân hạng trên tập kiểm tra.")
-            render_metric_cards(result)
+    elif selected in spend_runs:
+        render_spend_regression_model(selected)
+    render_model_learning_panel(selected)
 
 
-elif page == "So sánh mô hình":
-    st.title("So sánh mô hình")
-    st.write("Bảng chỉ gồm các mô hình đã đánh giá trên cùng tập kiểm tra và cùng quy ước phân hạng.")
-    for warning in rank_result_warnings:
-        st.warning(warning)
-
+elif page == "Bảng so sánh mô hình":
+    render_page_header(
+        "Bảng so sánh mô hình",
+        "Kết quả và chỉ số của các mô hình đủ điều kiện so sánh.",
+    )
     if comparison_results is None or comparison_results.empty:
         st.info("Chưa có kết quả đánh giá hợp lệ để so sánh.")
     else:
-        if comparison_warning:
-            st.warning("Một số mô hình dùng tập kiểm tra khác hoặc thiếu thông tin nên không được đưa vào bảng.")
-        display = comparison_results[["Model", *[key for key, _ in METRICS]]].copy()
-        display["Model"] = display["Model"].map(model_display_name)
-        display = display.rename(columns={"Model": "Mô hình", **{key: label for key, label in METRICS}})
-        st.dataframe(display, width="stretch", hide_index=True)
-
         if len(comparison_results) == 1:
             st.info("Hiện mới có một mô hình được đánh giá. Chưa đủ dữ liệu để kết luận mô hình nào tốt nhất.")
-        else:
-            st.subheader("Kết quả cao nhất theo từng chỉ số")
-            for metric, label in METRICS:
-                highest = comparison_results[metric].max()
-                names = comparison_results.loc[comparison_results[metric].eq(highest), "Model"].map(model_display_name)
-                st.write(f"{label}: {highest:.3f} — {', '.join(names)}.")
+        st.subheader("So sánh theo chỉ số")
+        metric_labels = {key: label for key, label in METRICS}
+        selected_metric = st.selectbox(
+            "Chỉ số cần xem", list(metric_labels), format_func=lambda key: metric_labels[key],
+            key="comparison_metric",
+        )
+        ranked = comparison_results.set_index("Model")[selected_metric].sort_values(ascending=True)
+        chart_model_names = {
+            "K-Means": "K-Means",
+            "Logistic Regression": "Logistic Reg.",
+            "Decision Tree": "Decision Tree",
+            "Random Forest": "Random Forest",
+            "Gradient Boosting": "Gradient Boost",
+            "KNN": "KNN",
+            "SVC": "SVC",
+            "Linear Regression": "Linear Reg.",
+            "Ridge Regression": "Ridge Reg.",
+            "Random Forest Regressor": "RF Regressor",
+        }
+        chart_data = pd.DataFrame({"Mô hình": ranked.index, "Điểm": ranked.to_numpy()})
+        chart_data["Mô hình"] = chart_data["Mô hình"].map(
+            lambda name: chart_model_names.get(name, model_display_name(name))
+        )
+        render_bar_chart(
+            chart_data,
+            x_col="Mô hình",
+            y_cols="Điểm",
+            colors="#4255FF",
+            height=380,
+            y_title=metric_labels[selected_metric],
+            value_format=".3f",
+            sort_order=chart_data["Mô hình"].tolist(),
+            label_max_chars=13,
+            label_limit=125,
+            label_font_size=11,
+        )
+
+        display = comparison_results[["Model", *[key for key, _ in METRICS]]].copy()
+        display["Model"] = display["Model"].map(model_display_name)
+        compact_metric_labels = {
+            "Accuracy": "Độ chính xác (Accuracy)",
+            "Precision_Macro": "Precision TB hạng",
+            "Recall_Macro": "Recall TB hạng",
+            "F1_Macro": "F1 TB hạng",
+            "Balanced_Accuracy": "Độ chính xác cân bằng",
+        }
+        display = display.rename(columns={"Model": "Mô hình", **compact_metric_labels})
+        st.subheader("Bảng đối chiếu đầy đủ")
+        display.index = pd.Index("\u200b" * (position + 1) for position in range(len(display)))
+        st.table(style_data_table(display).hide(axis="index"))
 
     st.subheader("Trạng thái triển khai")
-    st.dataframe(model_status_rows(), width="stretch", hide_index=True)
+    st.dataframe(style_data_table(model_status_rows()), width="stretch", hide_index=True, height=380)
+    st.subheader("Chỉ số riêng theo loại mô hình")
+    st.caption("Các chỉ số dưới đây mô tả từng loại mô hình; không xếp hạng chéo giữa phân cụm và hồi quy.")
+    if rank_metadata and not rank_run_error:
+        diagnostics = rank_metadata.get("train_only_clustering_diagnostics", {})
+        st.dataframe(style_data_table(pd.DataFrame([{
+            "Mô hình": model_display_name("K-Means"),
+            "Silhouette (tập huấn luyện)": diagnostics.get("silhouette_score"),
+            "Inertia (tập huấn luyện)": diagnostics.get("inertia"),
+        }])), hide_index=True, width="stretch")
+    regression_rows = []
+    for model_name in ("Linear Regression", "Ridge Regression", "Random Forest Regressor"):
+        metadata, predictions, error = model_run_context(model_name)
+        if error or metadata is None or predictions is None:
+            continue
+        if not {"Spend_true", "Spend_predicted"}.issubset(predictions.columns):
+            continue
+        try:
+            metrics = evaluate_spend_regression(predictions["Spend_true"], predictions["Spend_predicted"], metadata.get("rank_thresholds"))
+        except (ValueError, TypeError, KeyError):
+            continue
+        regression_rows.append({"Mô hình": model_display_name(model_name), **{
+            metric: metrics.get(metric) for metric in ("MAE", "RMSE", "Median_AE", "R2")
+        }})
+    if regression_rows:
+        st.dataframe(style_data_table(pd.DataFrame(regression_rows)), hide_index=True, width="stretch")
+    else:
+        st.info("Chưa có chỉ số hồi quy hợp lệ để hiển thị.")
+    st.caption("Mô hình phân loại được đối chiếu bằng năm tiêu chí chung; ma trận nhầm lẫn và kết quả từng hạng nằm trong màn hình phân hạng.")
 
 
-elif page == "Dữ liệu khách hàng":
-    st.title("Dữ liệu khách hàng")
+if page == "Tổng quan":
+    render_page_header(
+        "Tổng quan dữ liệu",
+        "Tra cứu đặc trưng lịch sử và kết quả dự đoán đã lưu cho từng khách hàng.",
+    )
     if customers_for_view is None:
         st.warning("Chưa có dữ liệu đặc trưng khách hàng để tra cứu.")
     else:
@@ -986,14 +1332,15 @@ elif page == "Dữ liệu khách hàng":
             "Tổng tiền mua hàng (£)": "Monetary",
             "Giá trị trung bình mỗi hóa đơn (£)": "AvgOrderValue",
         }
-        with st.expander("Lọc và sắp xếp", expanded=True):
-            first, second, third = st.columns(3)
-            selected_rank = first.selectbox("Hạng khách hàng dự đoán", rank_options)
-            selected_cluster = second.selectbox("Mã cụm", cluster_options)
-            customer_query = third.text_input("Mã khách hàng")
-            fourth, fifth = st.columns(2)
-            sort_label = fourth.selectbox("Sắp xếp theo", list(sort_labels))
-            ascending = fifth.radio("Thứ tự", ["Giảm dần", "Tăng dần"], horizontal=True) == "Tăng dần"
+        with st.container(border=True):
+            st.markdown("**Lọc danh sách khách hàng**")
+            first, second, third = st.columns([1.15, 1, 1.2], gap="medium")
+            selected_rank = first.selectbox("Hạng khách hàng dự đoán", rank_options, key="customer_filter_rank")
+            selected_cluster = second.selectbox("Mã cụm", cluster_options, key="customer_filter_cluster")
+            customer_query = third.text_input("Mã khách hàng", key="customer_filter_query")
+            fourth, fifth = st.columns([1.3, 1], gap="medium")
+            sort_label = fourth.selectbox("Sắp xếp theo", list(sort_labels), key="customer_filter_sort")
+            ascending = fifth.radio("Thứ tự", ["Giảm dần", "Tăng dần"], horizontal=True, key="customer_filter_order") == "Tăng dần"
 
         if selected_rank != "Tất cả hạng":
             rank_value = next(rank for rank, label in RANK_DISPLAY_NAMES.items() if label == selected_rank)
@@ -1019,14 +1366,23 @@ elif page == "Dữ liệu khách hàng":
             )
             return localized
 
-        st.caption(f"Hiển thị {len(frame):,} trên {len(customers_for_view):,} khách hàng.")
-        st.dataframe(localized_customer_table(frame, main_columns), width="stretch", hide_index=True, height=420)
-        st.download_button(
-            "Tải danh sách đang lọc (CSV)",
-            localized_customer_table(frame, all_columns).to_csv(index=False).encode("utf-8-sig"),
-            file_name="danh_sach_khach_hang.csv",
-            mime="text/csv",
-        )
+        ranked_count = int(frame["CustomerRank_predicted"].notna().sum())
+        visible_spend = float(frame["Monetary"].sum()) if not frame.empty else 0.0
+        stat_one, stat_two, stat_three = st.columns([1, 1, 1.25], gap="medium")
+        stat_one.metric("Khách trong danh sách", f"{len(frame):,}", help=f"Trong tổng số {len(customers_for_view):,} khách.")
+        stat_two.metric("Có hạng dự đoán", f"{ranked_count:,}")
+        stat_three.metric("Tổng chi tiêu lịch sử", f"£{visible_spend:,.0f}")
+        st.subheader("Bảng khách hàng")
+        st.dataframe(style_data_table(localized_customer_table(frame, main_columns)), width="stretch", hide_index=True, height=430)
+        download_column, _ = st.columns([1, 2.2])
+        with download_column:
+            st.download_button(
+                "Tải danh sách đang lọc (CSV)",
+                localized_customer_table(frame, all_columns).to_csv(index=False).encode("utf-8-sig"),
+                file_name="danh_sach_khach_hang.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
 
         if frame.empty:
             st.info("Không tìm thấy khách hàng phù hợp với bộ lọc.")
@@ -1037,14 +1393,17 @@ elif page == "Dữ liệu khách hàng":
                 st.info("Không tìm thấy khách hàng trong danh sách đang lọc.")
             else:
                 customer = matches.iloc[0]
-                st.subheader(f"Chi tiết khách hàng {selected_id}")
-                first, second, third = st.columns(3)
-                first.metric("Hạng khách hàng dự đoán", rank_name(customer["CustomerRank_predicted"]))
+                st.subheader(f"Hồ sơ khách hàng {selected_id}")
+                profile_column, detail_column = st.columns([1, 1.5], gap="large")
                 cluster = customer["ClusterID"]
-                second.metric("Mã cụm", f"Cụm {int(cluster)}" if pd.notna(cluster) else "Chưa có kết quả dự đoán")
-                third.metric("Tổng tiền mua hàng (£)", f"£{customer['Monetary']:,.2f}")
-                detail_columns = ["Recency", "Frequency", "TotalQuantity", "UniqueProducts", "AvgOrderValue"]
-                detail = customer[detail_columns].to_frame("Giá trị").rename_axis("Đặc trưng").reset_index()
-                detail["Đặc trưng"] = detail["Đặc trưng"].map(FEATURE_NAMES)
-                detail.loc[detail["Đặc trưng"].eq("Giá trị trung bình mỗi hóa đơn (£)"), "Giá trị"] = customer["AvgOrderValue"]
-                st.dataframe(detail, width="stretch", hide_index=True)
+                with profile_column:
+                    st.metric("Hạng khách hàng dự đoán", rank_name(customer["CustomerRank_predicted"]))
+                    st.metric("Mã cụm", f"Cụm {int(cluster)}" if pd.notna(cluster) else "Chưa có kết quả dự đoán")
+                    st.metric("Tổng tiền mua hàng (£)", f"£{customer['Monetary']:,.2f}")
+                with detail_column:
+                    st.markdown("**Đặc trưng lịch sử**")
+                    detail_columns = ["Recency", "Frequency", "TotalQuantity", "UniqueProducts", "AvgOrderValue"]
+                    detail = customer[detail_columns].to_frame("Giá trị").rename_axis("Đặc trưng").reset_index()
+                    detail["Đặc trưng"] = detail["Đặc trưng"].map(FEATURE_NAMES)
+                    detail.loc[detail["Đặc trưng"].eq("Giá trị trung bình mỗi hóa đơn (£)"), "Giá trị"] = customer["AvgOrderValue"]
+                    st.dataframe(style_data_table(detail), width="stretch", hide_index=True)

@@ -1,145 +1,106 @@
-# Dự Án Phân Hạng Khách Hàng (Customer Ranking)
+# Customer Ranking — phân hạng khách hàng
 
-Dự án ứng dụng Trí tuệ nhân tạo và Khai phá dữ liệu để **dự đoán phân hạng giá trị của khách hàng trong 90 ngày tiếp theo** dựa trên lịch sử mua sắm từ bộ dữ liệu thương mại điện tử **UCI Online Retail**. 
+Ứng dụng học tập về phân loại và hồi quy trên dữ liệu Online Retail. Hệ thống dùng hành vi mua hàng lịch sử để dự đoán hạng chi tiêu của khách hàng trong 90 ngày kế tiếp, đồng thời cho phép sinh viên huấn luyện, so sánh và kiểm thử mô hình qua dashboard Streamlit.
 
-Dự án được trang bị **giao diện trực quan Dashboard (Streamlit)** cho phép theo dõi kết quả, đối chiếu mô hình và **kích hoạt huấn luyện mô hình hoàn toàn bằng giao diện (UI) mà không cần dùng dòng lệnh**.
+## Bài toán và dữ liệu
 
----
+Mốc dự đoán nằm trước 90 ngày cuối của dữ liệu. Giao dịch trước mốc tạo đặc trưng lịch sử; giao dịch trong cửa sổ 90 ngày dùng làm kết quả tương lai (`FutureSpend`) để xây dựng hạng.
 
-## 📌 1. Tổng quan bài toán & Dữ liệu
+| Hạng | Quy tắc |
+|---|---|
+| Diamond | Chi tiêu tương lai dương, từ P85 trở lên |
+| Gold | Từ P50 đến dưới P85 |
+| Silver | Chi tiêu dương dưới P50 |
+| Bronze | Không có chi tiêu dương trong kỳ tương lai |
 
-### 1.1. Bài toán nghiệp vụ
-Khác với phương pháp phân cụm tĩnh truyền thống, dự án giải quyết bài toán **dự đoán tương lai (Forward-looking prediction)**:
-* **Mốc cắt thời gian (Cutoff date):** Lấy ngày giao dịch cuối cùng trừ đi **90 ngày**.
-  * Dữ liệu trước mốc cắt: Tính toán 6 đặc trưng hành vi mua sắm lịch sử.
-  * Dữ liệu trong 90 ngày sau mốc cắt: Quan sát mức chi tiêu thực tế (`FutureSpend`) để phân thành 4 hạng.
-* **4 phân hạng khách hàng (Customer Ranks):**
-  1. 💎 **Diamond (Kim cương):** Chi tiêu tương lai $\ge$ phân vị $P85$ của nhóm chi tiêu dương ở tập Train.
-  2. 🥇 **Gold (Vàng):** Chi tiêu tương lai từ $P50$ đến dưới $P85$.
-  3. 🥈 **Silver (Bạc):** Có phát sinh chi tiêu dương nhưng dưới $P50$.
-  4. 🥉 **Bronze (Đồng):** Không phát sinh chi tiêu hợp lệ nào trong 90 ngày tiếp theo (chi tiêu $\le 0$).
+P50/P85 được fit từ khách hàng train và được lưu cùng run. Không đưa CustomerID, FutureSpend, nhãn hạng hoặc thông tin tương lai vào ma trận đặc trưng.
 
-### 1.2. Đặc trưng lịch sử (RFM mở rộng)
-Được trích xuất từ các đơn hàng trước mốc cutoff:
-* `Recency`: Số ngày kể từ lần mua gần nhất tới mốc dự đoán.
-* `Frequency`: Số lượng hóa đơn mua hàng riêng biệt.
-* `Monetary`: Tổng số tiền đã chi tiêu (£).
-* `TotalQuantity`: Tổng số lượng sản phẩm đã mua.
-* `UniqueProducts`: Số loại sản phẩm (mã SKU) khác nhau đã mua.
-* `AvgOrderValue`: Giá trị trung bình mỗi đơn hàng (`Monetary / Frequency`).
+| Đặc trưng | Ý nghĩa |
+|---|---|
+| `Recency` | Số ngày từ lần mua lịch sử gần nhất tới mốc dự đoán |
+| `Frequency` | Số hóa đơn lịch sử riêng biệt |
+| `Monetary` | Tổng tiền mua lịch sử (£) |
+| `TotalQuantity` | Tổng số lượng mua lịch sử |
+| `UniqueProducts` | Số mã sản phẩm lịch sử khác nhau |
+| `AvgOrderValue` | `Monetary / Frequency` |
 
-### 1.3. Chống rò rỉ dữ liệu (Anti-Data Leakage)
-* Chia tập Train/Test theo khách hàng (`CustomerID`), không để trùng khách hàng giữa 2 tập.
-* Bộ chuẩn hóa (`StandardScaler`) và ngưỡng phân vị ($P50, P85$) **chỉ được học trên tập Train**, sau đó áp dụng cố định sang tập Test.
-* Nghiêm cấm đưa các trường tương lai hoặc định danh vào ma trận đặc trưng $X$.
+## Danh mục mô hình
 
----
+Dashboard giữ nguyên thứ tự và tên hiển thị sau:
 
-## 🤖 2. Các mô hình Machine Learning
+| Tên trong giao diện | Cách dự đoán |
+|---:|---|---|
+| K-Means (phân cụm) | Phân cụm, rồi ánh xạ cụm sang hạng theo quy tắc RFM train-only |
+| Hồi quy logistic (Logistic Regression) | Phân loại trực tiếp bốn hạng |
+| Cây quyết định (Decision Tree) | Phân loại trực tiếp bằng các nhánh quyết định |
+| Rừng ngẫu nhiên (Random Forest) | Phân loại bằng tổng hợp nhiều cây |
+| Tăng cường gradient (Gradient Boosting) | Phân loại bằng cây tăng cường tuần tự |
+| Láng giềng gần nhất (KNN) | Phân loại theo các khách hàng gần nhất sau chuẩn hóa |
+| Máy véc-tơ hỗ trợ (SVC) | Phân loại theo biên phân tách đã học |
+| Hồi quy tuyến tính (Linear Regression) | Dự đoán FutureSpend, sau đó gán hạng theo ngưỡng train |
+| Hồi quy Ridge (Ridge Regression) | Hồi quy spend có điều chuẩn L2, sau đó gán hạng |
+| Rừng ngẫu nhiên hồi quy (Random Forest Regressor) | Hồi quy spend bằng cây, sau đó gán hạng |
 
-Dự án quy hoạch khảo sát 10 mô hình, hiện đã triển khai hoàn chỉnh 2 mô hình đầu tiên:
+Các classifier dự đoán hạng trực tiếp. Ba mô hình hồi quy dự đoán chi tiêu rồi chuyển kết quả sang hạng bằng ngưỡng đã lưu. K-Means dùng scaler và mapping cụm đã fit trên train. Random Forest classifier và Random Forest Regressor có artifact riêng.
 
-1. **K-Means (Phân cụm không giám sát kết hợp ánh xạ hạng):**
-   * Phân chia tập khách hàng thành các cụm dựa trên khoảng cách đặc trưng RFM.
-   * Sử dụng thuật toán `ClusterRankMapper` tính điểm tổng hợp *RFM Composite Percentile* để sắp xếp các cụm từ thấp đến cao và ánh xạ tương ứng vào 4 hạng (*Bronze $\rightarrow$ Silver $\rightarrow$ Gold $\rightarrow$ Diamond*).
-2. **Hồi quy tuyến tính - Linear Regression (Học có giám sát):**
-   * Huấn luyện mô hình hồi quy để dự đoán trực tiếp số tiền chi tiêu tương lai (`FutureSpend`).
-   * Chặn dưới chi tiêu không âm ($\ge 0$) và quy đổi sang 4 hạng dựa vào ngưỡng $P50, P85$ học từ tập Train.
-   * Cung cấp bảng trọng số $\beta$ (Coefficients) giải thích mức độ tác động của từng đặc trưng tới chi tiêu tương lai.
+## Đánh giá
 
----
+Năm metric chung xuất hiện trước theo cùng thứ tự trên mọi trang mô hình:
 
-## 📊 3. Hệ thống độ đo đánh giá (Evaluation Metrics)
+1. Accuracy: tỷ lệ dự đoán đúng.
+2. Macro Precision: precision trung bình bằng nhau giữa bốn hạng.
+3. Macro Recall: recall trung bình bằng nhau giữa bốn hạng.
+4. Macro F1: F1 trung bình bằng nhau giữa bốn hạng.
+5. Balanced Accuracy: recall trung bình của các hạng có mặt trong nhãn thực tế.
 
-Mọi mô hình đều được đánh giá đồng nhất trên **5 chỉ số vĩ mô (Macro metrics)**:
-* **Accuracy:** Tỷ lệ dự đoán đúng chính xác cả 4 hạng trên tập kiểm tra.
-* **Precision (Macro):** Độ chuẩn xác trung bình khi gán từng hạng.
-* **Recall (Macro):** Khả năng nhận diện và bao phủ trung bình của các hạng.
-* **F1-Score (Macro):** Điểm cân bằng trung hòa giữa Precision và Recall.
-* **Balanced Accuracy:** Độ chính xác cân bằng giữa các hạng (chỉ số quan trọng nhất vì dữ liệu thực tế bị lệch nhiều về nhóm Bronze).
+Hồi quy bổ sung MAE, RMSE, Median AE và R² cho FutureSpend. K-Means bổ sung Silhouette Score và Inertia trên train; đây là chẩn đoán cụm, không phải metric phân hạng. Giá trị không có hoặc không hợp lệ được trình bày là N/A kèm lý do.
 
----
+## Dashboard
 
-## 🚀 4. Hướng dẫn khởi chạy & Sử dụng qua Giao diện (UI)
+Cài dependencies và khởi động:
 
-Dự án được tối ưu để bạn **chỉ cần gõ duy nhất một lệnh khởi động giao diện Streamlit**. Mọi thao tác huấn luyện, tùy chỉnh tham số và xem so sánh đều thực hiện trực tiếp trên màn hình web.
-
-### Bước 1: Chuẩn bị môi trường & Dữ liệu
-1. Cài đặt các thư viện cần thiết:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. Đặt file dữ liệu `Online Retail.xlsx` vào thư mục:
-   ```text
-   data/raw/Online Retail.xlsx
-   ```
-
-### Bước 2: Khởi động giao diện Web (Lệnh duy nhất)
-Tại thư mục gốc của dự án, mở Terminal và chạy lệnh:
 ```bash
+pip install -r requirements.txt
 streamlit run app.py
 ```
-Trình duyệt sẽ tự động mở giao diện tại địa chỉ `http://localhost:8501`.
 
----
+Đặt workbook gốc tại `data/raw/Online Retail.xlsx` nếu muốn huấn luyện từ dữ liệu gốc. Các trang chính:
 
-### Bước 3: Thao tác & Huấn luyện mô hình hoàn toàn qua UI
+- **Tổng quan:** quy mô khách hàng, phân bố bốn hạng, số mô hình, kết quả nổi bật và bảng dữ liệu có lọc/tra cứu/tải CSV.
+- **Phân hạng khách hàng:** hai mục con **Phân hạng từ dữ liệu được nạp sẵn** và **Phân hạng từ dữ liệu mới**. Mỗi mục có bộ chọn đủ 10 mô hình, cấu hình và khu vực huấn luyện ngay trong màn hình.
+- **Bảng so sánh mô hình:** năm tiêu chí chung, biểu đồ, trạng thái chưa có kết quả và chỉ số riêng của phân cụm/hồi quy; chỉ đối chiếu các run nạp sẵn có cùng hợp đồng đánh giá.
 
-#### 1. Huấn luyện mô hình mới ngay trên giao diện:
-1. Nhìn vào thanh bên trái (**Sidebar**), bấm mở mục **"🚀 Huấn luyện mô hình từ UI"**.
-2. **Chọn mô hình muốn chạy:** 
-   * `Hồi quy tuyến tính (Linear Regression)` hoặc
-   * `K-Means (phân cụm)`.
-3. **Tùy chỉnh tham số (nếu muốn):** 
-   * Kéo thanh trượt để chọn tỷ lệ tập kiểm tra (*Test size*, mặc định 0.2 tức 20%).
-   * Chọn số cụm nếu chạy K-Means (mặc định 4).
-4. Bấm nút **"Bắt đầu huấn luyện"**:
-   * Hệ thống sẽ tự động đọc dữ liệu, làm sạch, huấn luyện và đánh giá trên tập test.
-   * Sau khi hoàn tất, giao diện sẽ tự động làm mới và cập nhật ngay kết quả mới nhất lên Dashboard!
+Thanh menu ngang có trạng thái active, hover và sticky. Tiêu đề ứng dụng cuộn về đầu màn hình hiện tại. Chuyển tab giữ lựa chọn mô hình, tham số, bản nháp nhập liệu và kết quả kiểm thử trong phiên. Tải lại trình duyệt hoặc mở phiên mới sẽ đặt lại trạng thái phiên.
 
-#### 2. Xem chi tiết kết quả từng mô hình:
-1. Tại thanh điều hướng, chọn mục **"Mô hình"**.
-2. Chọn mô hình bạn muốn xem trong menu thả xuống (*Dropdown*):
-   * **Với K-Means:** Xem 5 thẻ điểm số, các chỉ số cụm (Silhouette, Inertia), bảng đặc điểm các cụm và biểu đồ phân tán cụm.
-   * **Với Hồi quy tuyến tính:** Xem 5 thẻ điểm số, ngưỡng $P50, P85$, biểu đồ cột hệ số trọng số $\beta$ của các đặc trưng, và biểu đồ so sánh phân bố hạng thực tế vs dự đoán.
+Dữ liệu mới có thể nhập/dán hoặc tải CSV đặc trưng để dự đoán bằng artifact đã lưu. Để huấn luyện, tải **CSV giao dịch để huấn luyện** gồm InvoiceNo, StockCode, Quantity, InvoiceDate, UnitPrice, CustomerID, đủ lịch sử và kỳ quan sát 90 ngày tiếp theo. Bảng chỉ có đặc trưng (kể cả hạng thực tế dùng đối chiếu) không tự động trở thành dữ liệu huấn luyện. Pipeline kiểm tra và xây dựng nhãn theo quy tắc hiện có, chỉ fit khi bấm **Bắt đầu huấn luyện**.
 
-#### 3. So sánh đối đầu giữa các mô hình:
-1. Tại thanh điều hướng, chọn mục **"So sánh mô hình"**.
-2. Quan sát bảng tổng hợp đối đầu: Hệ thống tự động so sánh K-Means và Linear Regression trên cùng tập kiểm tra holdout.
-3. Xem mục **"Kết quả cao nhất theo từng chỉ số"** để biết mô hình nào tối ưu hơn ở Accuracy, F1-score hay Balanced Accuracy.
+Run từ dữ liệu mới lưu riêng dưới `outputs/new_customer_runs/`. Mục dữ liệu mới ưu tiên artifact ở đây, rồi dùng artifact tương ứng trong `outputs/runs/` nếu chưa có. Không trộn kết quả dữ liệu mới vào tổng quan, tra cứu hoặc bảng so sánh của dữ liệu nạp sẵn.
 
-#### 4. Tra cứu thông tin khách hàng:
-1. Chọn mục **"Dữ liệu khách hàng"**.
-2. Nhập mã khách hàng (`CustomerID`, ví dụ: `14646`, `17850`...) để tra cứu ngay hạng khách hàng dự đoán cùng các thông số RFM chi tiết.
+Trang kiểm thử dùng đúng sáu đặc trưng trong schema. `CustomerID` và `Hạng thực tế` là tùy chọn; hạng thực tế chỉ dùng đánh giá. Kết quả gồm hạng dự đoán, chi tiêu dự đoán cho regression, mã cụm cho K-Means, xác suất nếu classifier hỗ trợ, phân bố hạng và CSV tải xuống. Inference không fit lại model/scaler, không học ngưỡng từ dữ liệu nhập và không ghi kết quả vào artifact.
 
----
+## Artifact và kiểm thử
 
-## 📁 5. Cấu trúc thư mục dự án
+Mỗi lần huấn luyện lưu trong thư mục run mới dưới `outputs/runs/`, với model, metrics, dự đoán test và metadata. Chọn một thư mục đã tồn tại sẽ bị từ chối để bảo vệ artifact cũ.
 
-```text
-Customer-Ranking/
-├── app.py                           # Ứng dụng Dashboard Streamlit (Giao diện chính)
-├── README.md                        # Hướng dẫn tổng quan & sử dụng dự án
-├── HUONG_DAN_TEAM.md                # Tài liệu phân công và quy chuẩn kỹ thuật của nhóm
-├── requirements.txt                 # Các thư viện phụ thuộc
-├── data/
-│   ├── raw/Online Retail.xlsx       # File dữ liệu thô gốc (tải từ UCI)
-│   └── processed/                   # Báo cáo đặc trưng khách hàng đã làm sạch
-├── outputs/
-│   └── runs/                        # Lưu trữ độc lập kết quả các lần chạy (runs)
-├── src/                             # Mã nguồn chính của hệ thống
-│   ├── data_loader.py               # Module đọc dữ liệu Excel
-│   ├── preprocessing.py             # Làm sạch hóa đơn, loại bỏ đơn hủy
-│   ├── feature_engineering.py       # Tạo đặc trưng RFM lịch sử & gán nhãn 4 hạng
-│   ├── evaluate.py                  # Module tính 5 độ đo xếp hạng chuẩn
-│   ├── predict.py                   # Adapter dự đoán chung cho các loại mô hình
-│   ├── dashboard_helpers.py         # Hàm hỗ trợ hiển thị và kiểm tra hợp lệ dữ liệu
-│   ├── train.py                     # Pipeline huấn luyện chuẩn (hỗ trợ CLI & UI)
-│   ├── train_kmeans.py              # Script huấn luyện riêng cho K-Means
-│   ├── train_linear_regression.py   # Script huấn luyện riêng cho Hồi quy tuyến tính
-│   └── models/
-│       ├── kmeans_model.py          # Thuật toán K-Means & ClusterRankMapper
-│       └── linear_regression_model.py # Thuật toán Hồi quy tuyến tính & ánh xạ phân hạng
-└── tests/                           # Hệ thống 60 kiểm thử tự động (Unit tests)
+```bash
+python -m pytest -q
+python -m compileall -q src tests app.py
+git diff --check
 ```
 
+## Cấu trúc mã nguồn
+
+```text
+app.py                         Streamlit dashboard và điều phối trang
+src/dashboard_ui.py            Theme, bố cục và hướng dẫn thuật toán dùng chung
+src/dashboard_helpers.py       Đọc và xác thực report, metadata, predictions
+src/prediction_dashboard.py    Nhập thủ công, inference và kết quả
+src/inference.py               Nạp artifact và dự đoán read-only
+src/feature_engineering.py     Schema, nhãn và split theo khách hàng
+src/evaluate.py                Metric phân hạng và hồi quy chi tiêu
+src/predict.py                 Adapter dự đoán chung
+src/models/                    Wrappers và estimator của các mô hình
+tests/                         Unit test, pipeline test và Streamlit AppTest
+```
+
+Xem [HUONG_DAN_TEAM.md](HUONG_DAN_TEAM.md) để biết chi tiết pipeline và quy ước artifact.
