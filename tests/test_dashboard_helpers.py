@@ -16,7 +16,6 @@ from src.dashboard_helpers import (
     RANK_DISPLAY_NAMES,
     build_cluster_labels,
     comparable_model_results,
-    load_agglomerative_run,
     load_dt_run,
     load_knn_run,
     load_rf_run,
@@ -156,18 +155,41 @@ def test_evaluation_report_validates_required_numeric_columns():
     assert "inertia" in error
 
 
-def test_model_catalog_contains_ten_distinct_algorithms():
+def test_model_catalog_has_exact_ten_models_in_standard_order():
     names = [entry["name"] for entry in MODEL_CATALOG]
+    expected_order = [
+        "K-Means",
+        "Logistic Regression",
+        "Decision Tree",
+        "Random Forest",
+        "Gradient Boosting",
+        "KNN",
+        "SVC",
+        "Linear Regression",
+        "Ridge Regression",
+        "Random Forest Regressor",
+    ]
+    assert names == expected_order
     assert len(names) == 10
     assert len(set(names)) == 10
-    assert names[0] == "K-Means"
-    assert sum(entry["implemented"] for entry in MODEL_CATALOG) == 7
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "Linear Regression")["implemented"] is True
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "Decision Tree")["implemented"] is True
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "Random Forest")["implemented"] is True
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "KNN")["implemented"] is True
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "SVC")["implemented"] is True
-    assert next(entry for entry in MODEL_CATALOG if entry["name"] == "Agglomerative Clustering")["implemented"] is True
+    assert {entry["name"] for entry in MODEL_CATALOG if entry["implemented"]} == {
+        "K-Means", "Logistic Regression", "Decision Tree", "Random Forest", "Gradient Boosting",
+        "KNN", "SVC", "Linear Regression", "Ridge Regression", "Random Forest Regressor",
+    }
+    assert {entry["name"] for entry in MODEL_CATALOG if not entry["implemented"]} == set()
+    expected_types = {
+        "K-Means": "Clustering",
+        "Logistic Regression": "Classification",
+        "Decision Tree": "Classification",
+        "Random Forest": "Classification",
+        "Gradient Boosting": "Classification",
+        "KNN": "Classification",
+        "SVC": "Classification",
+        "Linear Regression": "Regression",
+        "Ridge Regression": "Regression",
+        "Random Forest Regressor": "Regression",
+    }
+    assert {entry["name"]: entry["type"] for entry in MODEL_CATALOG} == expected_types
 
 
 def test_validate_dt_predictions_checks_rank_labels_and_customer_ids():

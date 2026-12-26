@@ -1,6 +1,5 @@
 """Synthetic-only tests for the Decision Tree CustomerRank pipeline."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -10,6 +9,7 @@ import pytest
 from sklearn.tree import DecisionTreeClassifier
 from streamlit.testing.v1 import AppTest
 
+from src.dashboard_helpers import MODEL_CATALOG
 from src.evaluate import COMMON_METRICS
 from src.feature_engineering import FEATURE_COLUMNS, RANK_ORDER, split_customer_dataset
 from src.models.decision_tree_model import DecisionTreeRankClassifier
@@ -78,9 +78,8 @@ def test_training_split_thresholds_and_evaluation_set_follow_shared_contract(tra
     assert trained_result["thresholds"] == thresholds
     assert trained_result["metadata"]["rank_thresholds"] == thresholds.as_dict()
 
-    normalized_ids = sorted(str(value) for value in test["CustomerID"])
-    expected_id = hashlib.sha256("\n".join(normalized_ids).encode("utf-8")).hexdigest()[:16]
-    assert expected_id == kmeans_evaluation_set_id(test["CustomerID"])
+    expected_id = kmeans_evaluation_set_id(test["CustomerID"])
+    assert expected_id.startswith("ES") and expected_id[2:].isdigit()
     assert trained_result["result_row"]["Evaluation_Set_ID"] == expected_id
     assert trained_result["metadata"]["evaluation_set_id"] == expected_id
 
@@ -169,11 +168,12 @@ def test_streamlit_button_trains_decision_tree_and_saves_a_new_run(tmp_path, mon
     monkeypatch.setattr("streamlit.rerun", lambda: None)
 
     app_path = Path(__file__).resolve().parents[1] / "app.py"
-    app = AppTest.from_file(app_path).run()
+    app = AppTest.from_file(app_path, default_timeout=30).run()
     assert not app.exception
 
-    train_selector = next(widget for widget in app.selectbox if widget.label == "Chọn mô hình huấn luyện")
-    train_selector.set_value("Cây quyết định (Decision Tree)")
+    next(widget for widget in app.button if widget.label == "Phân hạng khách hàng").click().run()
+    model_index = next(index for index, item in enumerate(MODEL_CATALOG) if item["name"] == "Decision Tree")
+    app.button(key=f"ui_page_model_model_option_{model_index}").click().run()
     button = next(widget for widget in app.button if widget.label == "Bắt đầu huấn luyện")
     app = button.click().run()
 
@@ -190,11 +190,9 @@ def test_streamlit_button_trains_decision_tree_and_saves_a_new_run(tmp_path, mon
     assert metadata["model"] == "Decision Tree"
     assert metadata["feature_importances"]
 
-    navigation = next(widget for widget in app.radio if widget.label == "Điều hướng")
-    navigation.set_value("Mô hình").run()
-    model_selector = next(widget for widget in app.selectbox if widget.label == "Chọn mô hình")
-    model_selector.set_value("Cây quyết định (Decision Tree)").run()
+    next(widget for widget in app.button if widget.label == "Phân hạng khách hàng").click().run()
+    app.button(key=f"ui_page_model_model_option_{model_index}").click().run()
     assert not app.exception
-    assert any(metric.label == "Độ chính xác" for metric in app.metric)
+    assert any(metric.label == "Độ chính xác (Accuracy)" for metric in app.metric)
     assert any("Mức độ đóng góp của các đặc trưng" in item.value for item in app.subheader)
-    assert any("Phân bố hạng thực tế và dự đoán" in item.value for item in app.subheader)
+    assert any("Phân bố và dự đoán" in item.value for item in app.subheader)

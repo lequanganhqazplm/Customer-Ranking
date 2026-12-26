@@ -11,6 +11,10 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
     silhouette_score,
+    mean_absolute_error,
+    mean_squared_error,
+    median_absolute_error,
+    r2_score,
 )
 
 from src.feature_engineering import RANK_ORDER, RankThresholds, assign_customer_rank
@@ -89,6 +93,35 @@ def evaluate_regression(y_true_spend, y_pred_spend, thresholds) -> dict:
     result["prediction_negative_values_clipped"] = int(np.sum(predicted_spend < 0))
     result["evaluation_target"] = "ranked FutureSpend"
     return result
+
+
+def evaluate_spend_regression(y_true_spend, y_pred_spend, thresholds) -> dict:
+    """Primary regression metrics on the same nonnegative outputs as Linear Regression.
+
+    Keep ``evaluate_regression`` unchanged for the common rank comparison.
+    R² follows sklearn's default finite convention for constant targets; with
+    fewer than two samples it is undefined and explicitly absent.
+    """
+    true = _validate_spend_vector(y_true_spend, "y_true_spend")
+    predicted = _validate_spend_vector(y_pred_spend, "y_pred_spend", allow_negative=True)
+    if len(true) == 0 or len(true) != len(predicted):
+        raise ValueError("Regression inputs must be non-empty and have the same length.")
+    predicted = np.maximum(predicted, 0.0)
+    rank_metrics = evaluate_regression(true, predicted, thresholds)
+    r_squared = float(r2_score(true, predicted)) if len(true) >= 2 else None
+    notes = {}
+    if r_squared is None or not np.isfinite(r_squared):
+        r_squared = None
+        notes["R2"] = "Không thể tính R²: cần ít nhất hai mẫu và kết quả hữu hạn."
+    return {
+        "MAE": float(mean_absolute_error(true, predicted)),
+        "RMSE": float(np.sqrt(mean_squared_error(true, predicted))),
+        "Median_AE": float(median_absolute_error(true, predicted)),
+        "R2": r_squared,
+        "Rank_Accuracy": rank_metrics["Accuracy"],
+        "n_samples": len(true),
+        "Metric_Notes": notes,
+    }
 
 
 def evaluate_clustering(X, labels, inertia=None) -> dict:

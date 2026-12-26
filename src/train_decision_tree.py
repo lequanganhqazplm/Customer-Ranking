@@ -5,7 +5,6 @@ Example, using an output directory that does not already exist:
 """
 
 import argparse
-import hashlib
 import json
 import time
 from pathlib import Path
@@ -14,6 +13,7 @@ import joblib
 import pandas as pd
 
 import src.data_loader as data_loader
+from src.evaluation_sets import evaluation_set_id as _registered_evaluation_set_id
 from src.evaluate import evaluate_classification, make_model_result, write_model_results
 from src.feature_engineering import FEATURE_COLUMNS, RANK_ORDER, build_customer_dataset, split_customer_dataset
 from src.models.decision_tree_model import DecisionTreeRankClassifier
@@ -71,7 +71,7 @@ def train_decision_tree_rank_model(
     model.fit(X_train, train["CustomerRank"])
     training_time = time.perf_counter() - started
 
-    evaluation_set_id = _evaluation_set_id(test["CustomerID"])
+    evaluation_set_id = _evaluation_set_id(test["CustomerID"], thresholds)
     started = time.perf_counter()
     predictions = model.predict(X_test)
     prediction_time = time.perf_counter() - started
@@ -186,10 +186,8 @@ def run_training(
     return result
 
 
-def _evaluation_set_id(customer_ids):
-    normalized = sorted(str(value) for value in customer_ids)
-    digest = hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
-    return digest[:16]
+def _evaluation_set_id(customer_ids, thresholds=None):
+    return _registered_evaluation_set_id(customer_ids, thresholds)
 
 
 def _rank_distribution(values):
